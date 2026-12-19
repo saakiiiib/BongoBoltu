@@ -33,3 +33,13 @@ Click = hammer swing, R = reset.
 ## Map data
 Mural 23.72275, 89.153417; gate 42.6 m east; portrait 26×17 ft, plinth 5 ft.
 Full data in `docs/MAP_AND_RAGE_ROOM_DATA.md`.
+
+## Merged starter (2026-12-20)
+`iu-mural-demolition-starter.zip` merged in: OSM corridor map
+(`public/data/corridor-map.json`, walkable polygon, 40 buildings/19 roads),
+exact config (`src/config.ts`), mural grid + structural collapse + spray
+canvas (`src/mural/`), Rapier world with corridor walls (`src/physics/`),
+campus backdrop (`src/world/`), `mural_cropped.jpg` 512x768,
+`docs/ANTIGRAVITY_PROMPT.md` phased plan, gate reference code in
+`docs/refs/mainGate.reference.js`. Controls: WASD, Shift sprint, mouse look,
+click hammer/spray, 1/2/3 tools, E color, R reset, M mute.
