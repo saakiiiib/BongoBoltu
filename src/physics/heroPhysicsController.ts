@@ -110,6 +110,30 @@ export class HeroPhysicsController {
   private readonly onHammerImpact: ((ev: HeroImpactEvent) => void) | null;
   private _prevStepPhase = 0;
 
+  private readonly weaponHolders: { hammer: THREE.Object3D | null; breaker: THREE.Object3D | null } = {
+    hammer: null,
+    breaker: null,
+  };
+  private readonly toolCarryState = {
+    hammer: { inHand: false, easeT: 1, startPos: new THREE.Vector3(), startQuat: new THREE.Quaternion() },
+    breaker: { inHand: false, easeT: 1, startPos: new THREE.Vector3(), startQuat: new THREE.Quaternion() },
+  };
+  // Hand_R_Socket has a flipped local frame (~178.6°); use spray-can reference transform
+  // (rot x = π/2, pos = (0, 0.04, 0.01)) for hammer; breaker child already has rot x = 0.52π.
+  private readonly _carryTargets = {
+    hammer: {
+      pos: new THREE.Vector3(0, 0.04, 0.01),
+      quat: new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI * 0.5, 0, 0)),
+    },
+    breaker: {
+      pos: new THREE.Vector3(0, 0.04, 0.01),
+      quat: new THREE.Quaternion(),
+    },
+  };
+  private readonly _zeroPos = new THREE.Vector3(0, 0, 0);
+  private readonly _identQuat = new THREE.Quaternion();
+  private readonly _carryEaseSec = 0.15;
+
   constructor(opts: {
     heroRoot: THREE.Object3D;
     clips: THREE.AnimationClip[];
@@ -196,6 +220,56 @@ export class HeroPhysicsController {
     socket.add(mesh);
     mesh.position.set(0, 0, 0);
     mesh.rotation.set(0, 0, 0);
+    if (toolType === 'hammer' || toolType === 'breaker') {
+      this.weaponHolders[toolType] = mesh;
+      this.toolCarryState[toolType].inHand = false;
+      this.toolCarryState[toolType].easeT = 1;
+      this.toolCarryState[toolType].startPos.set(0, 0, 0);
+      this.toolCarryState[toolType].startQuat.identity();
+    }
+  }
+
+  /** Transfer a carried two-handed tool holder between Weapon_Socket and Hand_R_Socket preserving world pose. */
+  private _setToolCarrySocket(toolType: 'hammer' | 'breaker', toHand: boolean): void {
+    const holder = this.weaponHolders[toolType];
+    const targetSocket = toHand ? this.sockets.handR : this.sockets.weapon;
+    if (!holder || !targetSocket) return;
+    const st = this.toolCarryState[toolType];
+    if (st.inHand === toHand && holder.parent === targetSocket) return;
+    this.root.updateMatrixWorld(true);
+    targetSocket.attach(holder);
+    st.inHand = toHand;
+    st.easeT = 0;
+    st.startPos.copy(holder.position);
+    st.startQuat.copy(holder.quaternion);
+  }
+
+  private _updateToolCarry(dt: number, horizSpeed: number): void {
+    if (!this.sockets.handR || !this.sockets.weapon) return;
+    for (const key of ['hammer', 'breaker'] as const) {
+      const holder = this.weaponHolders[key];
+      if (!holder) continue;
+      const st = this.toolCarryState[key];
+
+      if (this.swing.active) {
+        if (st.inHand || holder.parent !== this.sockets.weapon) {
+          this._setToolCarrySocket(key, false);
+        }
+      } else if (horizSpeed > 0.35 && !st.inHand) {
+        this._setToolCarrySocket(key, true);
+      } else if (horizSpeed < 0.15 && st.inHand) {
+        this._setToolCarrySocket(key, false);
+      }
+
+      if (st.easeT < 1) {
+        st.easeT = Math.min(1, st.easeT + dt / this._carryEaseSec);
+        const k = st.easeT * st.easeT * (3 - 2 * st.easeT);
+        const targetPos = st.inHand ? this._carryTargets[key].pos : this._zeroPos;
+        const targetQuat = st.inHand ? this._carryTargets[key].quat : this._identQuat;
+        holder.position.lerpVectors(st.startPos, targetPos, k);
+        holder.quaternion.slerpQuaternions(st.startQuat, targetQuat, k);
+      }
+    }
   }
 
   setTool(toolName: 'none' | 'hammer' | 'breaker' | 'spray'): void {
@@ -234,6 +308,10 @@ export class HeroPhysicsController {
     this.swing.duration = act.getClip().duration;
     this.swing.hasPrevHead = false;
     this.swing.aimPitch = THREE.MathUtils.clamp(aimPitch, -0.45, 0.45);
+
+    // Return carried tools to Weapon_Socket immediately on swing, preserving world transform
+    this._setToolCarrySocket('hammer', false);
+    this._setToolCarrySocket('breaker', false);
 
     act.reset();
     act.setLoop(THREE.LoopOnce, 1);
@@ -341,6 +419,7 @@ export class HeroPhysicsController {
     }
 
     this.mixer.update(safeDt);
+    this._updateToolCarry(safeDt, horizSpeed);
 
     if (this.swing.active && this.bones.spine && this.bones.chest) {
       this.bones.spine.rotation.x += this.swing.aimPitch * 0.45;
