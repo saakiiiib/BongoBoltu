@@ -7,6 +7,7 @@ export interface BoxColliderDef {
   center: [number, number, number];
   halfExtents: [number, number, number];
   yaw: number;
+  isLowStep?: boolean;
 }
 
 export interface WalkObstacleDef {
@@ -149,6 +150,7 @@ function extractLocalColliders(
       center: [wx, wy, wz],
       halfExtents: [hx, hy, hz],
       yaw: worldYaw,
+      isLowStep: /^COL_Mural_Step[123]$/i.test(obj.name),
     });
 
     if (walkFilter && walkFilter(obj.name)) {

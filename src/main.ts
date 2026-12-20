@@ -3,7 +3,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { EXCAV_PITCH_MAX, EXCAV_PITCH_MIN, MAIN_GATE, MURAL } from './config';
-import { RapierPhysicsWorld } from './physics/rapierWorld';
+import { LOW_STEPS_GROUPS, RapierPhysicsWorld, WORLD_GROUPS } from './physics/rapierWorld';
 import { HeroPhysicsController } from './physics/heroPhysicsController';
 import { BecoPhysicsController } from './physics/becoPhysicsController';
 import { buildCampusBackdrop } from './world/campusBackdrop';
@@ -459,7 +459,14 @@ async function boot(): Promise<void> {
   const registerWorldGlb = (placement: WorldGlbPlacement) => {
     scene.add(placement.root);
     for (const c of placement.colliders) {
-      physics.addFixedBoxCollider(c.center, c.halfExtents, c.yaw);
+      physics.addFixedBoxCollider(
+        c.center,
+        c.halfExtents,
+        c.yaw,
+        0.78,
+        0.16,
+        c.isLowStep ? LOW_STEPS_GROUPS : WORLD_GROUPS
+      );
     }
     for (const w of placement.walkObstacles) glbWalkObstacles.push(w);
     for (const m of placement.sprayableMeshes) sprayTargets.push(m);
@@ -516,6 +523,7 @@ async function boot(): Promise<void> {
       muralSettledOk = true;
       physics.clearProceduralMonumentColliders();
       registerWorldGlb(res);
+      physics.addExcavatorStairRamp(WORLD_PLACEMENTS.muralStructure, WORLD_PLACEMENTS.muralStructure.yaw);
       if (backdrop.muralMonument?.group) backdrop.muralMonument.group.visible = false;
       monumentObstacles.length = 0;
       muralGlbLoaded = true;

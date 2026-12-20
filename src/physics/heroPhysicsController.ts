@@ -6,6 +6,8 @@
 import * as THREE from 'three';
 import type RAPIER_NS from '@dimforge/rapier3d-compat';
 
+import { HERO_GROUPS } from './rapierWorld';
+
 export interface DemolitionImpact {
   tool: 'hammer' | 'breaker' | 'excavator';
   point: THREE.Vector3;
@@ -185,7 +187,8 @@ export class HeroPhysicsController {
     this.body = opts.world.createRigidBody(bodyDesc);
     const colDesc = opts.rapier.ColliderDesc.capsule(this.capsuleHalfHeight, this.capsuleRadius)
       .setFriction(0.9)
-      .setRestitution(0.0);
+      .setRestitution(0.0)
+      .setCollisionGroups(HERO_GROUPS);
     this.collider = opts.world.createCollider(colDesc, this.body);
 
     this.charController = opts.world.createCharacterController(0.02);
@@ -391,11 +394,16 @@ export class HeroPhysicsController {
       this.verticalVel = Math.max(-22.0, this.verticalVel - 18.5 * safeDt);
     }
 
-    this.charController.computeColliderMovement(this.collider, {
-      x: this.velocity.x * safeDt,
-      y: this.verticalVel * safeDt,
-      z: this.velocity.z * safeDt,
-    });
+    this.charController.computeColliderMovement(
+      this.collider,
+      {
+        x: this.velocity.x * safeDt,
+        y: this.verticalVel * safeDt,
+        z: this.velocity.z * safeDt,
+      },
+      undefined,
+      HERO_GROUPS
+    );
     const corrected = this.charController.computedMovement();
     this.grounded = this.charController.computedGrounded();
 

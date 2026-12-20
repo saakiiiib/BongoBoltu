@@ -9,13 +9,7 @@ import * as THREE from 'three';
 import type RAPIER_NS from '@dimforge/rapier3d-compat';
 import type { DemolitionSystemLike } from './heroPhysicsController';
 import { EXCAV_PITCH_MAX, EXCAV_PITCH_MIN } from '../config';
-import {
-  COLLISION_GROUP_EXCAVATOR,
-  COLLISION_GROUP_WORLD,
-  packCollisionGroups,
-} from './rapierWorld';
-
-const EXCAVATOR_GROUPS = packCollisionGroups(COLLISION_GROUP_EXCAVATOR, COLLISION_GROUP_WORLD);
+import { EXCAVATOR_GROUPS } from './rapierWorld';
 
 export interface BecoInput {
   throttle?: number;
@@ -105,6 +99,7 @@ export class BecoPhysicsController {
     elapsed: 0,
     duration: 1.6,
     hitCooldown: 0,
+    hitsThisAttack: 0,
     prevTipPos: new THREE.Vector3(),
     hasPrevTip: false,
     effectiveMassKg: 1850.0,
@@ -214,6 +209,7 @@ export class BecoPhysicsController {
     this.crawler = opts.world.createCharacterController(0.04);
     this.crawler.enableAutostep(0.45, 0.35, true);
     this.crawler.enableSnapToGround(0.5);
+    this.crawler.setMaxSlopeClimbAngle(Math.PI * 0.30);
     this.crawler.setApplyImpulsesToDynamicBodies(true);
     this.crawler.setCharacterMass(num('mass_kg', 20500.0));
 
@@ -252,6 +248,7 @@ export class BecoPhysicsController {
     this.attack.elapsed = 0;
     this.attack.duration = act.getClip().duration;
     this.attack.hitCooldown = 0;
+    this.attack.hitsThisAttack = 0;
     this.attack.hasPrevTip = false;
 
     act.reset();
@@ -437,7 +434,10 @@ export class BecoPhysicsController {
     const t = this.attack.active ? this.attack.elapsed / Math.max(0.01, this.attack.duration) : 0.5;
     const inCannedWindow = !this.attack.active || (t >= 0.3 && t <= 0.76);
 
-    if (this.bucketTipSocket && inCannedWindow) {
+    const maxHits = this.attack.type === 'high_rip' ? 2 : 1;
+    const hitCapReached = this.attack.active && this.attack.hitsThisAttack >= maxHits;
+
+    if (this.bucketTipSocket && inCannedWindow && !hitCapReached) {
       this.root.updateMatrixWorld(true);
       const tipPos = this.bucketTipSocket.getWorldPosition(_v1);
 
@@ -474,6 +474,8 @@ export class BecoPhysicsController {
 
     if (this.attack.active && t >= 1.0) {
       this.attack.active = false;
+      // Prevent Idle crossfade recoil right after a swing from triggering a phantom extra hit
+      this.attack.hitCooldown = Math.max(this.attack.hitCooldown, 0.45);
       this.playAnim('Beco_Idle', 0.24);
     }
   }
@@ -484,7 +486,8 @@ export class BecoPhysicsController {
     mesh: THREE.Object3D,
     speedMps: number
   ): void {
-    this.attack.hitCooldown = 0.12;
+    if (this.attack.active) this.attack.hitsThisAttack++;
+    this.attack.hitCooldown = 0.28;
     const clampedSpeed = THREE.MathUtils.clamp(speedMps, 4.5, 16.0);
     const impulseNs = this.attack.effectiveMassKg * clampedSpeed;
 
@@ -500,7 +503,7 @@ export class BecoPhysicsController {
       point,
       normal,
       force: impulseNs,
-      radius: 1.4,
+      radius: 0.95,
       mesh,
     });
 

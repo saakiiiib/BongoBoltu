@@ -5,16 +5,35 @@ import type { MonumentBoxCollider } from '../world/muralMonument';
 export const COLLISION_GROUP_WORLD = 0x1;
 export const COLLISION_GROUP_DEBRIS = 0x2;
 export const COLLISION_GROUP_EXCAVATOR = 0x4;
+export const COLLISION_GROUP_LOW_STEPS = 0x8;
+export const COLLISION_GROUP_EXCAVATOR_RAMP = 0x10;
+export const COLLISION_GROUP_HERO = 0x20;
 
 /** Packs Rapier collision groups as `(membership << 16) | filter` in a single uint32. */
 export function packCollisionGroups(membership: number, filter: number): number {
   return ((membership & 0xffff) << 16) | (filter & 0xffff);
 }
 
-const WORLD_GROUPS = packCollisionGroups(COLLISION_GROUP_WORLD, 0xffff);
-const DEBRIS_GROUPS = packCollisionGroups(
+export const WORLD_GROUPS = packCollisionGroups(COLLISION_GROUP_WORLD, 0xffff);
+export const DEBRIS_GROUPS = packCollisionGroups(
   COLLISION_GROUP_DEBRIS,
-  COLLISION_GROUP_WORLD | COLLISION_GROUP_DEBRIS
+  COLLISION_GROUP_WORLD | COLLISION_GROUP_DEBRIS | COLLISION_GROUP_LOW_STEPS | COLLISION_GROUP_HERO
+);
+export const LOW_STEPS_GROUPS = packCollisionGroups(
+  COLLISION_GROUP_LOW_STEPS,
+  COLLISION_GROUP_WORLD | COLLISION_GROUP_DEBRIS | COLLISION_GROUP_HERO
+);
+export const EXCAVATOR_GROUPS = packCollisionGroups(
+  COLLISION_GROUP_EXCAVATOR,
+  COLLISION_GROUP_WORLD | COLLISION_GROUP_EXCAVATOR_RAMP
+);
+export const EXCAVATOR_RAMP_GROUPS = packCollisionGroups(
+  COLLISION_GROUP_EXCAVATOR_RAMP,
+  COLLISION_GROUP_EXCAVATOR
+);
+export const HERO_GROUPS = packCollisionGroups(
+  COLLISION_GROUP_HERO,
+  COLLISION_GROUP_WORLD | COLLISION_GROUP_DEBRIS | COLLISION_GROUP_LOW_STEPS | COLLISION_GROUP_HERO
 );
 
 export interface DynamicChunkRecord {
@@ -197,7 +216,8 @@ export class RapierPhysicsWorld {
     halfExtents: [number, number, number],
     yaw: number,
     friction = 0.78,
-    restitution = 0.16
+    restitution = 0.16,
+    collisionGroups = WORLD_GROUPS
   ): void {
     if (!this.world) return;
     const body = this.world.createRigidBody(
@@ -209,7 +229,40 @@ export class RapierPhysicsWorld {
       RAPIER.ColliderDesc.cuboid(halfExtents[0], halfExtents[1], halfExtents[2])
         .setFriction(friction)
         .setRestitution(restitution)
-        .setCollisionGroups(WORLD_GROUPS),
+        .setCollisionGroups(collisionGroups),
+      body
+    );
+  }
+
+  /**
+   * Add a smooth invisible wedge ramp exclusively for the excavator crawler (EXCAVATOR_RAMP_GROUPS)
+   * spanning the 3 low front mural stairs (y = 0 -> 0.60 m) so tracks climb effortlessly up to Plinth_Tier1.
+   * Hero and debris ignore this ramp and collide with the stepped LOW_STEPS_GROUPS colliders instead.
+   */
+  addExcavatorStairRamp(origin: { x: number; y: number; z: number }, yaw: number): void {
+    if (!this.world) return;
+    const hull = RAPIER.ColliderDesc.convexHull(
+      new Float32Array([
+        // Base rectangle (slightly wider than Step1 so angled approaches climb smoothly)
+        -6.6, 0.0, -3.15,
+         6.6, 0.0, -3.15,
+         6.6, 0.0,  4.55,
+        -6.6, 0.0,  4.55,
+        // Flat Step3-level apron leading straight into Plinth_Tier1 (z = 1.78, y = 0.60)
+        -5.5, 0.60, -2.25,
+         5.5, 0.60, -2.25,
+         5.5, 0.60,  3.45,
+        -5.5, 0.60,  3.45,
+      ])
+    );
+    if (!hull) return;
+    const body = this.world.createRigidBody(
+      RAPIER.RigidBodyDesc.fixed()
+        .setTranslation(origin.x, origin.y, origin.z)
+        .setRotation(this.yawToQuat(yaw))
+    );
+    this.world.createCollider(
+      hull.setFriction(1.2).setRestitution(0.0).setCollisionGroups(EXCAVATOR_RAMP_GROUPS),
       body
     );
   }
