@@ -83,10 +83,10 @@ export function buildCampusBackdrop(scene, mapData) {
   const group = new THREE.Group();
   const sprayableMeshes = [];
 
-  // Campus ground plane (lifted 1.4x from 0x2a3f20, lowered to -0.05 so GLB roads/plazas sit cleanly above)
+  // Campus ground plane (natural sunlit green, lowered to -0.05 so GLB roads/plazas sit cleanly above)
   const ground = new THREE.Mesh(
     new THREE.PlaneGeometry(900, 900),
-    new THREE.MeshStandardMaterial({ color: 0x3b582d, roughness: 0.96, envMapIntensity: 0.12 })
+    new THREE.MeshStandardMaterial({ color: 0x466836, roughness: 0.95, envMapIntensity: 0.28 })
   );
   ground.rotation.x = -Math.PI / 2;
   ground.position.set(280, -0.05, -60);
@@ -96,8 +96,8 @@ export function buildCampusBackdrop(scene, mapData) {
   group.add(ground);
   sprayableMeshes.push(ground);
 
-  // Merge all OSM greens into 1 draw call (lifted 1.4x from 0x233819)
-  const greenMat = new THREE.MeshStandardMaterial({ color: 0x314e23, roughness: 0.95, envMapIntensity: 0.12 });
+  // Merge all OSM greens into 1 draw call
+  const greenMat = new THREE.MeshStandardMaterial({ color: 0x3b5d2c, roughness: 0.94, envMapIntensity: 0.26 });
   const greenParts = [];
   const rotFlat = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
   for (const g of mapData.backdrop.greens || []) {
@@ -112,8 +112,8 @@ export function buildCampusBackdrop(scene, mapData) {
   const mergedGreens = addMergedStatic(group, greenParts, greenMat, { castShadow: false, receiveShadow: true });
   if (mergedGreens) sprayableMeshes.push(mergedGreens);
 
-  // Merge all OSM road segments into 1 draw call (lifted 1.4x from 0x2d3238, top = -0.01 m below GLB asphalt)
-  const roadMat = new THREE.MeshStandardMaterial({ color: 0x3f464e, roughness: 0.92, envMapIntensity: 0.12 });
+  // Merge all OSM road segments into 1 draw call (readable medium asphalt, top = -0.01 m below GLB asphalt)
+  const roadMat = new THREE.MeshStandardMaterial({ color: 0x525a64, roughness: 0.9, envMapIntensity: 0.25 });
   const roadParts = [];
   const tmpM = new THREE.Matrix4();
   const tmpQ = new THREE.Quaternion();
@@ -139,7 +139,7 @@ export function buildCampusBackdrop(scene, mapData) {
   if (mergedRoads) sprayableMeshes.push(mergedRoads);
 
   // Merge OSM buildings into near (castShadow) and far (>75 m, no shadow pass cost) batches — 2 draw calls total
-  const bldgMat = new THREE.MeshStandardMaterial({ color: 0x9c9589, roughness: 0.88, envMapIntensity: 0.14 });
+  const bldgMat = new THREE.MeshStandardMaterial({ color: 0xc4bdb0, roughness: 0.85, envMapIntensity: 0.30 });
   const nearBldgs = [];
   const farBldgs = [];
   const corridorMidX = 284;

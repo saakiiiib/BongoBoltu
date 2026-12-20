@@ -40,7 +40,10 @@ export class StudentCharacter {
   private glbHammer: THREE.Object3D | null = null;
   private glbSprayCan: THREE.Object3D | null = null;
   private glbBreaker: THREE.Object3D | null = null;
+  private glbBreakerBasePos = new THREE.Vector3(0, 0.04, 0.04);
   private glbSprayTintMats: THREE.MeshStandardMaterial[] = [];
+  private isDrilling = false;
+  private drillVibTime = 0;
 
   private currentTool: PlayerTool = 'hammer';
   private walkPhase = 0;
@@ -359,16 +362,19 @@ export class StudentCharacter {
     holder.add(gltf.scene);
 
     if (kind === 'hammer') {
-      // sledgehammer.glb handle extends +Y from grip at y=0 to head at y=0.84
-      gltf.scene.position.set(0, -0.10, 0);
+      // sledgehammer.glb handle extends +Y (0..0.84) along Hand_R_Socket +Y forward axis
+      gltf.scene.scale.setScalar(1.12);
+      gltf.scene.position.set(0, -0.14, 0);
       this.glbHammer = holder;
     } else if (kind === 'spray') {
-      // spray-can.glb stands upright along +Y (nozzle at top); nudge slightly into palm
-      gltf.scene.position.set(0, 0.02, 0.02);
-      gltf.scene.rotation.x = Math.PI * 0.1;
+      // spray-can.glb is upright along +Y; rotate +PI/2 on X so it stands vertically in Hand_R_Socket (+Z = up)
+      // Scale 1.65x for clear third-person silhouette readability
+      gltf.scene.scale.setScalar(1.65);
+      gltf.scene.position.set(0, 0.04, 0.01);
+      gltf.scene.rotation.set(Math.PI * 0.5, 0, 0);
       gltf.scene.traverse((c) => {
-        if (c instanceof THREE.Mesh && /Orifice|Label|FatCap/i.test(c.name) && c.material instanceof THREE.MeshStandardMaterial) {
-          if (/FatCap/i.test(c.name)) {
+        if (c instanceof THREE.Mesh && c.material instanceof THREE.MeshStandardMaterial) {
+          if (/FatCap|Orifice|Nozzle/i.test(c.name)) {
             this.glbSprayTintMats.push(c.material);
           }
         }
@@ -376,7 +382,10 @@ export class StudentCharacter {
       this.glbSprayCan = holder;
     } else {
       // concrete-breaker.glb hangs along -Y from top T-handle near y=0 to chisel at -0.885
-      gltf.scene.position.set(0, 0.02, 0);
+      // Rotate so chisel projects forward/slightly down in BreakerHold pose
+      gltf.scene.scale.setScalar(1.15);
+      gltf.scene.rotation.set(Math.PI * 0.55, 0, 0);
+      holder.position.copy(this.glbBreakerBasePos);
       this.glbBreaker = holder;
     }
 
@@ -426,6 +435,10 @@ export class StudentCharacter {
     }
   }
 
+  setDrilling(active: boolean): void {
+    this.isDrilling = active;
+  }
+
   /** Trigger a hammer swing or breaker strike; callback fires right at the impact frame */
   triggerSwing(onHit?: () => void): boolean {
     if (this.swingTimer >= 0) return false;
@@ -468,10 +481,28 @@ export class StudentCharacter {
       tool: PlayerTool;
       isSpraying: boolean;
       isHoldingChunk: boolean;
+      isDrilling?: boolean;
+      onGround?: boolean;
     }
   ): void {
     this.currentTool = opts.tool;
     this.idleTime += dt;
+    const drilling = Boolean(opts.isDrilling ?? this.isDrilling) && opts.tool === 'breaker';
+
+    // High-frequency jackhammer vibration on concrete-breaker.glb while actively drilling
+    if (this.glbBreaker) {
+      if (drilling) {
+        this.drillVibTime += dt * 78;
+        const jitter = Math.sin(this.drillVibTime) * 0.026;
+        this.glbBreaker.position.set(
+          this.glbBreakerBasePos.x + (Math.random() - 0.5) * 0.012,
+          this.glbBreakerBasePos.y + jitter,
+          this.glbBreakerBasePos.z + Math.cos(this.drillVibTime * 1.3) * 0.018
+        );
+      } else {
+        this.glbBreaker.position.copy(this.glbBreakerBasePos);
+      }
+    }
 
     // Handle swing timing & impact callback regardless of procedural vs GLB mode
     if (this.swingTimer >= 0) {
@@ -490,8 +521,10 @@ export class StudentCharacter {
     // Drive GLB AnimationMixer when student-hero.glb is loaded
     if (this.mixer && this.glbRoot) {
       if (this.swingTimer < 0) {
-        if (opts.isSpraying && this.actions.has('SprayPaint')) {
+        if ((opts.isSpraying || (opts.tool === 'spray' && opts.speed <= 0.25)) && this.actions.has('SprayPaint')) {
           this.playClip('SprayPaint', 0.12);
+        } else if ((drilling || opts.tool === 'breaker') && this.actions.has('BreakerHold') && opts.speed <= 0.25) {
+          this.playClip('BreakerHold', 0.12);
         } else if (opts.speed > 0.25) {
           if (opts.sprinting && this.actions.has('Run')) {
             this.playClip('Run', 0.14);

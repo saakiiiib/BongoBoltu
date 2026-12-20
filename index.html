@@ -88,10 +88,12 @@
       width: 68px; height: 68px; font-size: 11px;
       background: rgba(217,119,6,0.88); border-color: rgba(253,224,71,0.85);
     }
-    #btn-grab { width: 48px; height: 48px; background: rgba(30,41,59,0.88); }
-    #btn-color { width: 40px; height: 40px; }
-    #btn-color-dot { width: 18px; height: 18px; border-radius: 50%; background: #dc2626; border: 2px solid #fff; pointer-events: none; }
-    #btn-cap { width: 40px; height: 40px; font-size: 10px; }
+    #btn-grab { width: 46px; height: 46px; background: rgba(30,41,59,0.88); }
+    #btn-jump { width: 48px; height: 48px; font-size: 10px; background: rgba(22,101,52,0.85); border-color: rgba(134,239,172,0.6); }
+    #btn-excav { width: 46px; height: 46px; font-size: 9.5px; background: rgba(180,83,9,0.88); border-color: rgba(253,224,71,0.7); display: none; }
+    #btn-color { width: 38px; height: 38px; }
+    #btn-color-dot { width: 17px; height: 17px; border-radius: 50%; background: #dc2626; border: 2px solid #fff; pointer-events: none; }
+    #btn-cap { width: 38px; height: 38px; font-size: 9.5px; }
 
     #touch-tools {
       position: fixed;
@@ -162,16 +164,18 @@
   </div>
   <div id="crosshair"></div>
   <div id="ui-prompt"></div>
-  <div id="controls">WASD Move · Shift Sprint · Mouse Look · Click Swing/Spray/Throw · F Grab · 1-4 Tools · E Color · Q Cap · R Reset · M Mute</div>
+  <div id="controls">WASD Move · Space Jump · Shift Sprint · Mouse Look · Click Action (Hold Spray/Drill) · F Grab · E Excavator/Color · C Color · Q Cap · 1-4 Tools · R Reset · M Mute</div>
 
   <div id="touch-ui">
     <div id="joy-zone"><div id="joy-knob"></div></div>
     <div id="touch-actions">
       <div class="t-row">
+        <button id="btn-excav" class="t-btn" type="button">EXC</button>
         <button id="btn-cap" class="t-btn" type="button">Std</button>
         <button id="btn-color" class="t-btn" type="button" aria-label="Spray color"><span id="btn-color-dot"></span></button>
       </div>
       <div class="t-row">
+        <button id="btn-jump" class="t-btn" type="button">JUMP</button>
         <button id="btn-grab" class="t-btn" type="button">F</button>
         <button id="btn-action" class="t-btn" type="button">SWING</button>
       </div>

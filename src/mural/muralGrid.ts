@@ -257,12 +257,12 @@ export class MuralDestructionGrid {
             roughness = 0.92;
           }
 
-          // Rich contrast daylight shading tuned for ACESFilmic exposure 0.65 (zero white washout)
+          // Balanced outdoor daylight shading (readable shadows, vivid photo/spray, no washout)
           float ndl = max(dot(N, L), 0.0);
           float hemi = 0.5 + 0.5 * N.y;
-          vec3 skyAmbient = vec3(0.22, 0.27, 0.34) * hemi;
-          vec3 groundBounce = vec3(0.09, 0.08, 0.06) * (1.0 - hemi);
-          vec3 sunLight = vec3(0.88, 0.81, 0.70) * ndl;
+          vec3 skyAmbient = vec3(0.32, 0.38, 0.46) * hemi;
+          vec3 groundBounce = vec3(0.16, 0.14, 0.11) * (1.0 - hemi);
+          vec3 sunLight = vec3(1.12, 1.04, 0.92) * ndl;
 
           // Subtle specular sheen for wet spray paint & ceramic mosaic glaze
           vec3 H = normalize(L + V);

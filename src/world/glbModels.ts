@@ -87,17 +87,12 @@ function tuneGlbMeshes(
     for (const m of mats) {
       if (m instanceof THREE.MeshStandardMaterial) {
         if (m.metalness > 0.45 || m.roughness < 0.28) {
-          m.envMapIntensity = Math.min(0.55, m.envMapIntensity);
+          m.envMapIntensity = Math.min(0.85, Math.max(m.envMapIntensity, 0.55));
         } else {
-          m.envMapIntensity = Math.min(0.15, m.envMapIntensity);
+          m.envMapIntensity = Math.min(0.42, Math.max(m.envMapIntensity, 0.25));
         }
-        // Tame daytime emissive fixtures so nothing glows washed-out white without bloom
-        if (m.emissiveIntensity > 1.0) m.emissiveIntensity = 0.75;
-        // Restore natural ground/road albedo (lifted ~1.4x from prior 0.72x multiply)
-        if (/Asphalt|Road|Shoulder|Ground|Grass|Lawn|Walkway|Dropoff/i.test(obj.name) && !m.userData._lifted) {
-          m.color.multiplyScalar(1.0);
-          m.userData._lifted = true;
-        }
+        // Keep emissive accents natural in daytime without bloom blowout
+        if (m.emissiveIntensity > 1.2) m.emissiveIntensity = 0.85;
       }
     }
     opts.onMesh?.(obj);
@@ -286,7 +281,8 @@ export async function loadMuralStructureGlb(): Promise<WorldGlbPlacement | null>
     p,
     p.yaw,
     undefined,
-    (name) => /^COL_Mural_Plinth_Tier1$/i.test(name)
+    // Do NOT block Plinth_Tier1 as a 2D wall — vertical step-up/jump collision handles climbing onto the plinth!
+    () => false
   );
   const sprayableMeshes: THREE.Mesh[] = [];
   tuneGlbMeshes(gltf.scene, {
@@ -306,6 +302,11 @@ export async function loadMuralStructureGlb(): Promise<WorldGlbPlacement | null>
   root.add(gltf.scene);
 
   return { root, colliders, walkObstacles, sprayableMeshes, clipNames: gltf.animations.map((a) => a.name) };
+}
+
+/** Load raw beco-excavator GLTF so ExcavatorController owns its rig, animations, and Bucket_Tip_Socket */
+export async function loadExcavatorGltf(): Promise<GLTF | null> {
+  return loadGlbSafe('assets/models/beco-excavator.glb');
 }
 
 export async function loadExcavatorGlb(): Promise<WorldGlbPlacement | null> {
