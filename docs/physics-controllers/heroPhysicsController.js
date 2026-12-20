@@ -123,6 +123,8 @@ export class HeroPhysicsController {
     for (const clip of clips) {
       this.actions[clip.name] = this.mixer.clipAction(clip);
     }
+    this.hasHammerWalk = Boolean(this.actions.HammerWalk);
+    this.hasHammerRun = Boolean(this.actions.HammerRun);
     this.currentAnim = null;
     this.playAnim('HammerIdle', 0.0);
 
@@ -206,8 +208,10 @@ export class HeroPhysicsController {
       const holder = this.weaponHolders[key];
       if (!holder) continue;
       const st = this.toolCarryState[key];
+      const keepHammerTwoHanded =
+        key === 'hammer' && this.hasHammerWalk && this.hasHammerRun;
 
-      if (this.swing.active) {
+      if (this.swing.active || keepHammerTwoHanded) {
         if (st.inHand || holder.parent !== this.sockets.weapon) {
           this._setToolCarrySocket(key, false);
         }
@@ -398,16 +402,18 @@ export class HeroPhysicsController {
 
   _updateLocomotionAnim(horizSpeed, isSprinting, isDrilling = false) {
     if (horizSpeed > 3.2 || (isSprinting && horizSpeed > 1.8)) {
-      this.playAnim('Run', 0.14);
-      const act = this.actions.Run;
+      const runAnim = this.equippedTool === 'hammer' && this.hasHammerRun ? 'HammerRun' : 'Run';
+      this.playAnim(runAnim, 0.14);
+      const act = this.actions[runAnim];
       if (act) {
         act.setEffectiveTimeScale(THREE.MathUtils.clamp(horizSpeed / this.runSpeed, 0.75, 1.3));
         const phases = this.meta.run_footstep_t ?? [0.18, 0.68];
         this._checkFootsteps(act, phases, horizSpeed, true);
       }
     } else if (horizSpeed > 0.25) {
-      this.playAnim('Walk', 0.16);
-      const act = this.actions.Walk;
+      const walkAnim = this.equippedTool === 'hammer' && this.hasHammerWalk ? 'HammerWalk' : 'Walk';
+      this.playAnim(walkAnim, 0.16);
+      const act = this.actions[walkAnim];
       if (act) {
         act.setEffectiveTimeScale(THREE.MathUtils.clamp(horizSpeed / this.walkSpeed, 0.55, 1.35));
         const phases = this.meta.walk_footstep_t ?? [0.22, 0.72];
