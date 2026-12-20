@@ -28,6 +28,7 @@ interface GatePierDef {
 }
 
 export class RapierPhysicsWorld {
+  public readonly rapier = RAPIER;
   public world: RAPIER.World | null = null;
   public eventQueue: RAPIER.EventQueue | null = null;
   public readonly dynamicChunks = new Map<number, DynamicChunkRecord>();

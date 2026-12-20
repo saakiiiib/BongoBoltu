@@ -169,8 +169,10 @@ export function buildCampusBackdrop(scene, mapData) {
   const muralMonument = buildMuralMonument();
   group.add(muralMonument.group);
 
-  // Fallback IU Main Gate (hidden cleanly once main-gate.glb loads)
+  // Fallback IU Main Gate starts HIDDEN so two gates never overlap/swap at launch;
+  // only revealed if main-gate.glb fails to load.
   const mainGate = buildMainGate({ mapData });
+  mainGate.group.visible = false;
   group.add(mainGate.group);
 
   scene.add(group);

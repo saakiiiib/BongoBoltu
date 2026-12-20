@@ -304,9 +304,23 @@ export async function loadMuralStructureGlb(): Promise<WorldGlbPlacement | null>
   return { root, colliders, walkObstacles, sprayableMeshes, clipNames: gltf.animations.map((a) => a.name) };
 }
 
-/** Load raw beco-excavator GLTF so ExcavatorController owns its rig, animations, and Bucket_Tip_Socket */
+/** Load raw beco-excavator GLTF so BecoPhysicsController owns its rig, hydraulics, and anti-tip body */
 export async function loadExcavatorGltf(): Promise<GLTF | null> {
   return loadGlbSafe('assets/models/beco-excavator.glb');
+}
+
+export async function loadStudentHeroGltf(): Promise<GLTF | null> {
+  return loadGlbSafe('assets/models/student-hero.glb');
+}
+
+export async function loadToolGltf(kind: 'hammer' | 'spray' | 'breaker'): Promise<GLTF | null> {
+  const file =
+    kind === 'hammer'
+      ? 'sledgehammer.glb'
+      : kind === 'spray'
+        ? 'spray-can.glb'
+        : 'concrete-breaker.glb';
+  return loadGlbSafe(`assets/models/${file}`);
 }
 
 export async function loadExcavatorGlb(): Promise<WorldGlbPlacement | null> {

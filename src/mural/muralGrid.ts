@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { MURAL, PHYSICS } from '../config';
 import type { RapierPhysicsWorld } from '../physics/rapierWorld';
+import type { DemolitionImpact } from '../physics/heroPhysicsController';
 
 interface RestTransform {
   pos: THREE.Vector3;
@@ -48,11 +49,24 @@ export class MuralDestructionGrid {
   private readonly wetGridW = 64;
   private readonly wetGridH = 96;
   private portraitBaseY = MURAL.stepH + MURAL.plinthH;
+  private readonly scene: THREE.Scene;
+
+  // Lightweight live cluster hit-target proxies (8x12 = 96 boxes) so swept weapon/bucket
+  // raycasts and Box3 sphere tests hit ONLY intact mural regions (never empty holes or fallen rubble!)
+  private readonly clusterCols = 8;
+  private readonly clusterRows = 12;
+  private readonly clusterProxies: THREE.Mesh[] = [];
+  private readonly clusterCounts: Uint8Array;
+  private activeHitTargets: THREE.Object3D[] = [];
+  private hitTargetsDirty = true;
+  private onImpactCallback: ((res: ShatterResult, impact: DemolitionImpact) => void) | null = null;
 
   constructor(scene: THREE.Scene, physicsWorld: RapierPhysicsWorld) {
+    this.scene = scene;
     this.physics = physicsWorld;
     this.intact = new Uint8Array(this.total);
     this.intactCount = this.total;
+    this.clusterCounts = new Uint8Array(this.clusterCols * this.clusterRows);
 
     this.sprayCanvas = document.createElement('canvas');
     this.sprayCanvas.width = 512;
@@ -291,7 +305,69 @@ export class MuralDestructionGrid {
     this.hitPlane.rotation.y = MURAL.yaw;
     scene.add(this.hitPlane);
 
+    // Build 8x12 lightweight invisible proxy boxes covering the intact portrait
+    const cw = MURAL.portraitW / this.clusterCols;
+    const ch = MURAL.portraitH / this.clusterRows;
+    const proxyGeo = new THREE.BoxGeometry(cw, ch, this.blkD + 0.14);
+    const proxyMat = new THREE.MeshBasicMaterial({ visible: false });
+    for (let cr = 0; cr < this.clusterRows; cr++) {
+      for (let cc = 0; cc < this.clusterCols; cc++) {
+        const m = new THREE.Mesh(proxyGeo, proxyMat);
+        m.rotation.y = MURAL.yaw;
+        m.userData.clusterRow = cr;
+        m.userData.clusterCol = cc;
+        this.scene.add(m);
+        this.clusterProxies.push(m);
+      }
+    }
+
     this.reset();
+  }
+
+  setImpactListener(cb: (res: ShatterResult, impact: DemolitionImpact) => void): void {
+    this.onImpactCallback = cb;
+  }
+
+  /** Exact DemolitionSystem contract called natively by HeroPhysicsController and BecoPhysicsController */
+  applyImpact(impact: DemolitionImpact): ShatterResult {
+    const defaultRadius =
+      impact.tool === 'excavator' ? 1.45 : impact.heavy ? 0.82 : impact.tool === 'breaker' ? 0.56 : 0.62;
+    const radius = impact.radius ?? defaultRadius;
+    const forceScale =
+      impact.tool === 'excavator' ? 1.65 : impact.heavy ? 1.55 : Math.min(1.6, Math.max(0.85, impact.force / 95));
+    const res = this.shatterAt(impact.point, radius, forceScale);
+    this.onImpactCallback?.(res, impact);
+    return res;
+  }
+
+  /** Returns live intact mural cluster proxy meshes for Hero & Beco swept impact checks every frame */
+  getHitTargets(): THREE.Object3D[] {
+    if (this.hitTargetsDirty) {
+      this.activeHitTargets = [];
+      for (let i = 0; i < this.clusterProxies.length; i++) {
+        if (this.clusterCounts[i] > 0) this.activeHitTargets.push(this.clusterProxies[i]);
+      }
+      this.hitTargetsDirty = false;
+    }
+    return this.activeHitTargets;
+  }
+
+  private positionClusterProxies(): void {
+    const baseQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), MURAL.yaw);
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(baseQ);
+    const cw = MURAL.portraitW / this.clusterCols;
+    const ch = MURAL.portraitH / this.clusterRows;
+    for (let cr = 0; cr < this.clusterRows; cr++) {
+      for (let cc = 0; cc < this.clusterCols; cc++) {
+        const idx = cr * this.clusterCols + cc;
+        const m = this.clusterProxies[idx];
+        const lx = -MURAL.portraitW * 0.5 + (cc + 0.5) * cw;
+        const py = this.portraitBaseY + (cr + 0.5) * ch;
+        m.position.set(MURAL.frontX, py, MURAL.frontZ).addScaledVector(right, lx);
+        m.rotation.y = MURAL.yaw;
+        m.updateMatrixWorld(true);
+      }
+    }
   }
 
   /** Re-anchor portrait vertical base (e.g. y = 2.50 m when mural-structure.glb replaces procedural plinth) */
@@ -335,6 +411,13 @@ export class MuralDestructionGrid {
       }
     }
     this.mesh.instanceMatrix.needsUpdate = true;
+
+    // Reset live cluster counts (4x4 = 16 blocks per cluster)
+    const blkPerClusterCol = this.cols / this.clusterCols;
+    const blkPerClusterRow = this.rows / this.clusterRows;
+    this.clusterCounts.fill(blkPerClusterCol * blkPerClusterRow);
+    this.positionClusterProxies();
+    this.hitTargetsDirty = true;
   }
 
   shatterAt(worldPoint: THREE.Vector3, radiusM = 0.58, forceScale = 2.2): ShatterResult {
@@ -387,6 +470,15 @@ export class MuralDestructionGrid {
     if (!this.intact[idx]) return;
     this.intact[idx] = 0;
     this.intactCount--;
+    const r = Math.floor(idx / this.cols);
+    const c = idx % this.cols;
+    const cr = Math.min(this.clusterRows - 1, Math.floor((r * this.clusterRows) / this.rows));
+    const cc = Math.min(this.clusterCols - 1, Math.floor((c * this.clusterCols) / this.cols));
+    const ci = cr * this.clusterCols + cc;
+    if (this.clusterCounts[ci] > 0) {
+      this.clusterCounts[ci]--;
+      if (this.clusterCounts[ci] === 0) this.hitTargetsDirty = true;
+    }
     const t = this.restTransforms[idx];
     // Impulses scaled directly by real concrete chunk mass (~18 kg) for realistic heavy tumble & piling
     const m = PHYSICS.chunkMass;

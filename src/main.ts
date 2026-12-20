@@ -4,13 +4,14 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { MAIN_GATE, MURAL } from './config';
 import { RapierPhysicsWorld } from './physics/rapierWorld';
+import { HeroPhysicsController } from './physics/heroPhysicsController';
+import { BecoPhysicsController } from './physics/becoPhysicsController';
 import { buildCampusBackdrop } from './world/campusBackdrop';
 import { MuralDestructionGrid } from './mural/muralGrid';
 import { DebrisAndDustPool } from './effects/debrisAndDust';
 import { GroundSprayLayer } from './effects/groundSpray';
 import { SoundEngine } from './audio/soundEngine';
 import { StudentCharacter, type PlayerTool } from './player/studentCharacter';
-import { ExcavatorController } from './world/excavatorController';
 import {
   WORLD_PLACEMENTS,
   loadDianaChattarGlb,
@@ -18,6 +19,8 @@ import {
   loadMainGateGlb,
   loadMainGateSurroundingsGlb,
   loadMuralStructureGlb,
+  loadStudentHeroGltf,
+  loadToolGltf,
   type WorldGlbPlacement,
 } from './world/glbModels';
 
@@ -111,11 +114,6 @@ function createGradientSkyDome(sunDir: THREE.Vector3, radius: number): THREE.Mes
   return new THREE.Mesh(geo, mat);
 }
 
-/**
- * Exact step-up height query for the mural stairs (Step1=0.20, Step2=0.40, Step3=0.60)
- * and black marble plinth tiers (Tier1=1.52, Tier2=2.12) in `mural-structure.glb` local space.
- * Prevents hero legs from ever sinking/clipping into the mural stairs, and lets jumping land on plinth tops!
- */
 const MS_POS = WORLD_PLACEMENTS.muralStructure;
 const MS_COS = Math.cos(MS_POS.yaw);
 const MS_SIN = Math.sin(MS_POS.yaw);
@@ -123,12 +121,9 @@ const MS_SIN = Math.sin(MS_POS.yaw);
 function getGroundHeightAt(wx: number, wz: number): number {
   const dx = wx - MS_POS.x;
   const dz = wz - MS_POS.z;
-  // Transform world XZ -> mural-structure.glb local XZ
   const lx = dx * MS_COS - dz * MS_SIN;
   const lz = dx * MS_SIN + dz * MS_COS;
-  const pad = 0.14; // small foot radius padding so toes don't sink at riser edges
-
-  // Check highest tier first (exact bounds measured from mural-structure.glb)
+  const pad = 0.14;
   if (lx >= -3.15 - pad && lx <= 3.15 + pad && lz >= -0.83 - pad && lz <= 0.89 + pad) return 2.12;
   if (lx >= -4.46 - pad && lx <= 4.46 + pad && lz >= -1.56 - pad && lz <= 1.82 + pad) return 1.52;
   if (lx >= -5.532 - pad && lx <= 5.532 + pad && lz >= -2.282 - pad && lz <= 3.482 + pad) return 0.60;
@@ -138,8 +133,24 @@ function getGroundHeightAt(wx: number, wz: number): number {
 }
 
 const PLAYER_GRAVITY = 18.0;
-const PLAYER_JUMP_VEL = 8.1; // ~1.82 m apex from ground, ~2.42 m from Step3 (reaches plinth top & lower mural!)
-const STEP_UP_MAX = 0.36;    // smoothly walks up 0.20 m stair risers without jumping
+const PLAYER_JUMP_VEL = 8.1;
+const STEP_UP_MAX = 0.36;
+
+function enableToolShadows(obj: THREE.Object3D): void {
+  obj.traverse((c) => {
+    if (c instanceof THREE.Mesh) {
+      c.castShadow = true;
+      c.receiveShadow = true;
+      c.frustumCulled = false;
+      const mats = Array.isArray(c.material) ? c.material : [c.material];
+      for (const m of mats) {
+        if (m instanceof THREE.MeshStandardMaterial && m.metalness > 0.4) {
+          m.envMapIntensity = Math.min(0.85, Math.max(m.envMapIntensity, 0.55));
+        }
+      }
+    }
+  });
+}
 
 async function boot(): Promise<void> {
   const mapData = await fetch('data/corridor-map.json').then((r) => r.json());
@@ -164,7 +175,7 @@ async function boot(): Promise<void> {
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x5b94cf);
-  scene.fog = new THREE.FogExp2(0x9bc0e3, 0.0004); // crystal-clear air, no white fog wash
+  scene.fog = new THREE.FogExp2(0x9bc0e3, 0.0004);
 
   const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.15, 950);
   const renderer = new THREE.WebGLRenderer({ antialias: !isTouchLike, powerPreference: 'high-performance' });
@@ -173,12 +184,11 @@ async function boot(): Promise<void> {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05; // balanced sunlit Kushtia daylight
+  renderer.toneMappingExposure = 1.05;
   document.body.appendChild(renderer.domElement);
 
   const sunDir = new THREE.Vector3(0.70, 0.62, 0.36).normalize();
 
-  // Safe LDR gradient sky PMREM (strictly <= 0.96 linear, crisp reflections with ZERO blowout)
   const envScene = new THREE.Scene();
   envScene.add(createGradientSkyDome(sunDir, 60));
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -190,7 +200,6 @@ async function boot(): Promise<void> {
   const skyDome = createGradientSkyDome(sunDir, 760);
   scene.add(skyDome);
 
-  // EffectComposer: RenderPass -> OutputPass ONLY (Bloom & SSAO stay off)
   const w0 = window.innerWidth;
   const h0 = window.innerHeight;
   const composer = new EffectComposer(renderer);
@@ -212,7 +221,6 @@ async function boot(): Promise<void> {
   }
   window.addEventListener('resize', resizeAll);
 
-  // Balanced outdoor daylight rig: bright readable shadows, natural contrast, no white wash
   scene.add(new THREE.HemisphereLight(0xb8d9f8, 0x6b7c54, 0.92));
   const sun = new THREE.DirectionalLight(0xfff1d6, 1.85);
   sun.position.set(284 + sunDir.x * 95, sunDir.y * 95, -60 + sunDir.z * 95);
@@ -229,12 +237,12 @@ async function boot(): Promise<void> {
   sun.target.position.set(284, 0, -60);
   scene.add(sun, sun.target);
 
-  // Subtle shadowless cool rear fill so hero back/backpack & shaded sides remain readable
   const fillLight = new THREE.DirectionalLight(0xc2dcff, 0.42);
   fillLight.position.set(284 - sunDir.x * 60, 42, -60 - sunDir.z * 60);
   scene.add(fillLight);
 
-  // Build world first so monument colliders, gate obstacles & fallback spray targets wire cleanly
+  // Build world first; NOTE: procedural mainGate starts visible=false in campusBackdrop.ts
+  // so two Main Gates NEVER overlap or flash/swap at launch!
   const backdrop = buildCampusBackdrop(scene, mapData);
   const gateObstacles: GatePolygonObstacle[] = [...(backdrop.gateObstacles || [])];
   const monumentObstacles: SimpleCircleObstacle[] = [...(backdrop.monumentObstacles || [])];
@@ -249,71 +257,27 @@ async function boot(): Promise<void> {
   const vfx = new DebrisAndDustPool(scene);
   const audio = new SoundEngine();
 
-  const student = new StudentCharacter();
-  scene.add(student.group);
+  // Procedural student fallback visible immediately until student-hero.glb loads
+  const fallbackStudent = new StudentCharacter();
+  scene.add(fallbackStudent.group);
 
-  let excavator: ExcavatorController | null = null;
+  // Physics-driven Hero & Beco v2 controllers (activated as their GLBs finish loading)
+  let heroController: HeroPhysicsController | null = null;
+  let becoController: BecoPhysicsController | null = null;
+  let mainGateGlbRoot: THREE.Object3D | null = null;
   let muralGlbLoaded = false;
 
-  // Non-blocking background GLB streaming (all 9 models; game starts immediately with fallbacks)
-  const uiModels = document.getElementById('ui-models')!;
-  let loadedGlbCount = 0;
-  const totalGlbs = 9;
-  const markGlbLoaded = (name: string) => {
-    loadedGlbCount++;
-    uiModels.textContent = loadedGlbCount >= totalGlbs ? 'GLB: 9/9' : `GLB: ${loadedGlbCount}/${totalGlbs}`;
-    if (loadedGlbCount >= totalGlbs) uiModels.style.color = '#86efac';
-    void name;
-  };
-  const registerWorldGlb = (placement: WorldGlbPlacement) => {
-    scene.add(placement.root);
-    for (const c of placement.colliders) {
-      physics.addFixedBoxCollider(c.center, c.halfExtents, c.yaw);
-    }
-    for (const w of placement.walkObstacles) glbWalkObstacles.push(w);
-    for (const m of placement.sprayableMeshes) sprayTargets.push(m);
-  };
+  // Attached weapon holders owned by HeroPhysicsController sockets
+  let weaponHammer: THREE.Object3D | null = null;
+  let weaponBreaker: THREE.Object3D | null = null;
+  let weaponBreakerInner: THREE.Object3D | null = null;
+  let weaponSpray: THREE.Object3D | null = null;
+  const sprayTintMats: THREE.MeshStandardMaterial[] = [];
 
-  student.loadGlbAssets((assetName) => markGlbLoaded(assetName));
+  const muralOutNormal = mural.getOutNormal();
+  let cameraShake = 0;
 
-  void loadMainGateGlb().then((res) => {
-    if (!res) return;
-    physics.clearProceduralGateColliders();
-    registerWorldGlb(res);
-    if (backdrop.mainGate?.group) backdrop.mainGate.group.visible = false;
-    gateObstacles.length = 0;
-    markGlbLoaded('main-gate.glb');
-  });
-  void loadMainGateSurroundingsGlb().then((res) => {
-    if (!res) return;
-    registerWorldGlb(res);
-    markGlbLoaded('main-gate-surroundings.glb');
-  });
-  void loadDianaChattarGlb().then((res) => {
-    if (!res) return;
-    registerWorldGlb(res);
-    markGlbLoaded('diana-chattar.glb');
-  });
-  void loadMuralStructureGlb().then((res) => {
-    if (!res) return;
-    physics.clearProceduralMonumentColliders();
-    registerWorldGlb(res);
-    if (backdrop.muralMonument?.group) backdrop.muralMonument.group.visible = false;
-    monumentObstacles.length = 0; // replaced by exact vertical step-up/jump heightmap
-    muralGlbLoaded = true;
-    mural.setPortraitBaseY(WORLD_PLACEMENTS.muralStructure.portraitBaseY);
-    updateUI();
-    markGlbLoaded('mural-structure.glb');
-  });
-  void loadExcavatorGltf().then((gltf) => {
-    if (!gltf) return;
-    const p = WORLD_PLACEMENTS.excavator;
-    excavator = new ExcavatorController(gltf, p.x, p.y, p.z, p.yaw);
-    scene.add(excavator.root);
-    markGlbLoaded('beco-excavator.glb');
-  });
-
-  // Player state (now with vertical Y height, jump velocity, and grounded flag for stairs/plinth!)
+  // Shared player state
   const player = {
     x: MAIN_GATE.spawnX,
     y: 0,
@@ -323,7 +287,67 @@ async function boot(): Promise<void> {
     yaw: MAIN_GATE.yaw,
     pitch: 0.08,
   };
-  const keys: Record<string, boolean> = {};
+  let swingCount = 0;
+  let jumpQueued = false;
+
+  // Excavator interactive aim state (mouse look rotates Turret 360°, lifts Boom up to +76° -> 11.1 m mural top!)
+  let excavAimYaw = WORLD_PLACEMENTS.excavator.yaw;
+  let excavAimPitch = 0.25;
+  let excavAttackIdx = 0;
+
+  const uiIntegrity = document.getElementById('ui-integrity')!;
+  const uiIntegrityFill = document.getElementById('integrity-fill')!;
+  const uiBlocks = document.getElementById('ui-blocks')!;
+  const uiTool = document.getElementById('ui-tool')!;
+  const uiDist = document.getElementById('ui-dist')!;
+  const uiSprayDot = document.getElementById('spray-dot')!;
+  const uiColor = document.getElementById('ui-color')!;
+  const uiCap = document.getElementById('ui-cap')!;
+  const uiAudio = document.getElementById('ui-audio')!;
+  const uiPrompt = document.getElementById('ui-prompt')!;
+  const uiModels = document.getElementById('ui-models')!;
+  const btnAction = document.getElementById('btn-action') as HTMLButtonElement | null;
+  const btnExcav = document.getElementById('btn-excav') as HTMLButtonElement | null;
+  const btnColorDot = document.getElementById('btn-color-dot') as HTMLElement | null;
+  const btnCap = document.getElementById('btn-cap') as HTMLButtonElement | null;
+  const btnMute = document.getElementById('btn-mute') as HTMLButtonElement | null;
+  const toolPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.tool-pill[data-tool]'));
+
+  function updateUI(): void {
+    const pct = Math.round((mural.intactCount / mural.total) * 100);
+    uiBlocks.textContent = String(mural.intactCount);
+    uiIntegrity.textContent = `${pct}%`;
+    uiIntegrityFill.style.width = `${pct}%`;
+  }
+
+  // Unified impact FX hook driven natively by HeroPhysicsController & BecoPhysicsController!
+  mural.setImpactListener((res, impact) => {
+    const totalLost = res.broken + res.collapsed;
+    if (impact.tool === 'excavator') {
+      vfx.spawnShatterBurst(impact.point, muralOutNormal, totalLost > 0 ? 2.4 : 1.1);
+      audio.playConcreteBreak(Math.max(8, totalLost));
+      audio.playRubbleImpact(460 + totalLost * 25);
+      cameraShake = Math.min(0.32, cameraShake + 0.16);
+    } else if (impact.tool === 'hammer') {
+      if (totalLost > 0) {
+        audio.playHammerHit(impact.heavy ? 1.35 : Math.min(1.3, 0.85 + totalLost * 0.04));
+        audio.playRubbleImpact(240 + totalLost * 40);
+        if (totalLost >= 4) audio.playConcreteBreak(totalLost);
+        vfx.spawnShatterBurst(impact.point, muralOutNormal, Math.min(2.2, 0.9 + totalLost * 0.09));
+        for (let i = 0; i < Math.min(2, res.impactPositions.length); i++) {
+          vfx.spawnShatterBurst(res.impactPositions[i], muralOutNormal, 0.65);
+        }
+        cameraShake = Math.min(0.24, cameraShake + (impact.heavy ? 0.14 : 0.09));
+      } else {
+        audio.playHammerHit(0.55);
+        vfx.spawnShatterBurst(impact.point, muralOutNormal, 0.45);
+        cameraShake = Math.min(0.14, cameraShake + 0.03);
+      }
+    }
+    if (totalLost > 0) updateUI();
+  });
+
+  // Track active tool & spray state
   let tool: PlayerTool = 'hammer';
   const palette = [
     { hex: '#dc2626', name: 'Red' },
@@ -342,35 +366,179 @@ async function boot(): Promise<void> {
   ];
   let capIdx = 1;
 
+  function syncHeroToolMeshes(): void {
+    if (weaponHammer) weaponHammer.visible = tool === 'hammer';
+    if (weaponBreaker) weaponBreaker.visible = tool === 'breaker';
+    if (weaponSpray) weaponSpray.visible = tool === 'spray';
+    heroController?.setTool(tool === 'hands' ? 'none' : tool);
+  }
+
+  // Non-blocking background GLB streaming (all 9 models)
+  let loadedGlbCount = 0;
+  const totalGlbs = 9;
+  const markGlbLoaded = (name: string) => {
+    loadedGlbCount++;
+    uiModels.textContent = loadedGlbCount >= totalGlbs ? 'GLB: 9/9' : `GLB: ${loadedGlbCount}/${totalGlbs}`;
+    if (loadedGlbCount >= totalGlbs) uiModels.style.color = '#86efac';
+    void name;
+  };
+  const registerWorldGlb = (placement: WorldGlbPlacement) => {
+    scene.add(placement.root);
+    for (const c of placement.colliders) {
+      physics.addFixedBoxCollider(c.center, c.halfExtents, c.yaw);
+    }
+    for (const w of placement.walkObstacles) glbWalkObstacles.push(w);
+    for (const m of placement.sprayableMeshes) sprayTargets.push(m);
+  };
+
+  // 1) Main Gate GLB — fallback stays hidden unless GLB load fails (ZERO duplicate gates at launch!)
+  void loadMainGateGlb().then((res) => {
+    if (!res) {
+      // Only show procedural fallback gate if main-gate.glb failed to load
+      if (backdrop.mainGate?.group) backdrop.mainGate.group.visible = true;
+      return;
+    }
+    physics.clearProceduralGateColliders();
+    registerWorldGlb(res);
+    mainGateGlbRoot = res.root;
+    if (backdrop.mainGate?.group) backdrop.mainGate.group.visible = false;
+    gateObstacles.length = 0;
+    markGlbLoaded('main-gate.glb');
+  });
+
+  void loadMainGateSurroundingsGlb().then((res) => {
+    if (!res) return;
+    registerWorldGlb(res);
+    markGlbLoaded('main-gate-surroundings.glb');
+  });
+
+  void loadDianaChattarGlb().then((res) => {
+    if (!res) return;
+    registerWorldGlb(res);
+    markGlbLoaded('diana-chattar.glb');
+  });
+
+  void loadMuralStructureGlb().then((res) => {
+    if (!res) return;
+    physics.clearProceduralMonumentColliders();
+    registerWorldGlb(res);
+    if (backdrop.muralMonument?.group) backdrop.muralMonument.group.visible = false;
+    monumentObstacles.length = 0;
+    muralGlbLoaded = true;
+    mural.setPortraitBaseY(WORLD_PLACEMENTS.muralStructure.portraitBaseY);
+    updateUI();
+    markGlbLoaded('mural-structure.glb');
+  });
+
+  // 2) Playable Excavator with BecoPhysicsController v2 (high-reach + anti-tip kinematic chassis)
+  void loadExcavatorGltf().then((gltf) => {
+    if (!gltf || !physics.world) return;
+    const p = WORLD_PLACEMENTS.excavator;
+    becoController = new BecoPhysicsController({
+      becoRoot: gltf.scene,
+      clips: gltf.animations,
+      rapier: physics.rapier,
+      world: physics.world,
+      startPos: new THREE.Vector3(p.x, p.y, p.z),
+      startYaw: p.yaw,
+      demolitionSystem: mural,
+      onBucketImpact: () => {
+        cameraShake = Math.min(0.32, cameraShake + 0.14);
+      },
+    });
+    scene.add(becoController.root);
+    markGlbLoaded('beco-excavator.glb');
+  });
+
+  // 3) Student Hero GLB + HeroPhysicsController + Weapon_Socket / Hand_R_Socket tools
+  void loadStudentHeroGltf().then((heroGltf) => {
+    if (!heroGltf || !physics.world) return;
+    enableToolShadows(heroGltf.scene);
+    scene.add(heroGltf.scene);
+    fallbackStudent.group.visible = false;
+
+    heroController = new HeroPhysicsController({
+      heroRoot: heroGltf.scene,
+      clips: heroGltf.animations,
+      rapier: physics.rapier,
+      world: physics.world,
+      startPos: new THREE.Vector3(player.x, player.y, player.z),
+      startYaw: player.yaw + Math.PI, // GLB faces +Z; camera forward is yaw+PI
+      demolitionSystem: mural,
+      onHammerImpact: () => {
+        cameraShake = Math.min(0.26, cameraShake + 0.10);
+      },
+    });
+    markGlbLoaded('student-hero.glb');
+
+    // Attach sledgehammer.glb directly to Weapon_Socket (two-handed IK-synced!)
+    void loadToolGltf('hammer').then((h) => {
+      if (!h || !heroController) return;
+      enableToolShadows(h.scene);
+      const holder = new THREE.Group();
+      holder.name = 'tool-hammer-weapon-socket';
+      holder.add(h.scene);
+      weaponHammer = holder;
+      heroController.attachWeaponMesh(holder, 'hammer');
+      syncHeroToolMeshes();
+      markGlbLoaded('sledgehammer.glb');
+    });
+
+    // Attach spray-can.glb directly to Hand_R_Socket (one-handed upright)
+    void loadToolGltf('spray').then((s) => {
+      if (!s || !heroController) return;
+      enableToolShadows(s.scene);
+      const holder = new THREE.Group();
+      holder.name = 'tool-spray-hand-socket';
+      s.scene.scale.setScalar(1.65);
+      s.scene.position.set(0, 0.04, 0.01);
+      s.scene.rotation.set(Math.PI * 0.5, 0, 0);
+      s.scene.traverse((c) => {
+        if (c instanceof THREE.Mesh && c.material instanceof THREE.MeshStandardMaterial) {
+          if (/FatCap|Orifice|Nozzle/i.test(c.name)) {
+            c.material.color.set(sprayColor);
+            sprayTintMats.push(c.material);
+          }
+        }
+      });
+      holder.add(s.scene);
+      weaponSpray = holder;
+      heroController.attachWeaponMesh(holder, 'spray');
+      syncHeroToolMeshes();
+      markGlbLoaded('spray-can.glb');
+    });
+
+    // Attach concrete-breaker.glb directly to Weapon_Socket
+    void loadToolGltf('breaker').then((b) => {
+      if (!b || !heroController) return;
+      enableToolShadows(b.scene);
+      const holder = new THREE.Group();
+      holder.name = 'tool-breaker-weapon-socket';
+      b.scene.scale.setScalar(1.1);
+      b.scene.rotation.set(Math.PI * 0.52, 0, 0);
+      weaponBreakerInner = b.scene;
+      holder.add(b.scene);
+      weaponBreaker = holder;
+      heroController.attachWeaponMesh(holder, 'breaker');
+      syncHeroToolMeshes();
+      markGlbLoaded('concrete-breaker.glb');
+    });
+
+    syncHeroToolMeshes();
+  });
+
+  const keys: Record<string, boolean> = {};
   let isPointerDown = false;
   let isTouchActionDown = false;
   let isDragging = false;
   let lastMouseX = 0;
   let lastMouseY = 0;
-  let pendingExcavAim = 0;
   let sprayCooldown = 0;
   let drillCooldown = 0;
-  let cameraShake = 0;
+  let drillVibTime = 0;
   let hoverChunkIdx: number | null = null;
   let frameIdx = 0;
   const joyVec = { x: 0, y: 0, sprint: false };
-
-  const uiIntegrity = document.getElementById('ui-integrity')!;
-  const uiIntegrityFill = document.getElementById('integrity-fill')!;
-  const uiBlocks = document.getElementById('ui-blocks')!;
-  const uiTool = document.getElementById('ui-tool')!;
-  const uiDist = document.getElementById('ui-dist')!;
-  const uiSprayDot = document.getElementById('spray-dot')!;
-  const uiColor = document.getElementById('ui-color')!;
-  const uiCap = document.getElementById('ui-cap')!;
-  const uiAudio = document.getElementById('ui-audio')!;
-  const uiPrompt = document.getElementById('ui-prompt')!;
-  const btnAction = document.getElementById('btn-action') as HTMLButtonElement | null;
-  const btnExcav = document.getElementById('btn-excav') as HTMLButtonElement | null;
-  const btnColorDot = document.getElementById('btn-color-dot') as HTMLElement | null;
-  const btnCap = document.getElementById('btn-cap') as HTMLButtonElement | null;
-  const btnMute = document.getElementById('btn-mute') as HTMLButtonElement | null;
-  const toolPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.tool-pill[data-tool]'));
 
   const raycaster = new THREE.Raycaster();
   const centerNdc = new THREE.Vector2(0, 0);
@@ -380,7 +548,6 @@ async function boot(): Promise<void> {
   const tmpHitNorm = new THREE.Vector3();
   const tmpNormalMatrix = new THREE.Matrix3();
   const worldUp = new THREE.Vector3(0, 1, 0);
-  const muralOutNormal = mural.getOutNormal();
   const smoothedCamPos = new THREE.Vector3(player.x + 3.2, 2.2, player.z - 1.0);
   const smoothedLookAt = new THREE.Vector3(player.x - 8, 1.8, player.z);
 
@@ -388,13 +555,13 @@ async function boot(): Promise<void> {
   let dprSampleCount = 0;
 
   function isNearExcavator(): boolean {
-    if (!excavator) return false;
-    return Math.hypot(player.x - excavator.x, player.z - excavator.z) <= 7.5;
+    if (!becoController) return false;
+    return Math.hypot(player.x - becoController.root.position.x, player.z - becoController.root.position.z) <= 7.8;
   }
 
   function syncActionLabel(): void {
     if (!btnAction) return;
-    if (excavator?.active) {
+    if (becoController?.active) {
       btnAction.textContent = 'SMASH';
       btnAction.style.background = 'rgba(185,28,28,0.92)';
     } else if (physics.getHeldBlockIdx() !== null) {
@@ -415,17 +582,11 @@ async function boot(): Promise<void> {
     }
   }
 
-  function updateUI(): void {
-    const pct = Math.round((mural.intactCount / mural.total) * 100);
-    uiBlocks.textContent = String(mural.intactCount);
-    uiIntegrity.textContent = `${pct}%`;
-    uiIntegrityFill.style.width = `${pct}%`;
-  }
-
   function setTool(next: PlayerTool): void {
     tool = next;
-    student.setTool(tool);
-    if (!excavator?.active) {
+    fallbackStudent.setTool(tool);
+    syncHeroToolMeshes();
+    if (!becoController?.active) {
       if (tool === 'hammer') uiTool.textContent = 'Hammer (1)';
       if (tool === 'spray') uiTool.textContent = 'Spray (2)';
       if (tool === 'hands') uiTool.textContent = 'Hands (3)';
@@ -443,7 +604,8 @@ async function boot(): Promise<void> {
     uiSprayDot.style.background = sprayColor;
     uiColor.textContent = palette[colorIdx].name;
     if (btnColorDot) btnColorDot.style.background = sprayColor;
-    student.setSprayColor(sprayColor);
+    fallbackStudent.setSprayColor(sprayColor);
+    for (const m of sprayTintMats) m.color.set(sprayColor);
   }
 
   function cycleCap(): void {
@@ -468,47 +630,59 @@ async function boot(): Promise<void> {
   }
 
   function toggleExcavator(): void {
-    if (!excavator) return;
-    if (excavator.active) {
-      excavator.active = false;
-      const exit = excavator.getExitSpot();
-      if (canWalkTo(exit.x, exit.z, 0)) {
-        player.x = exit.x;
-        player.z = exit.z;
-      } else {
-        player.x = excavator.x;
-        player.z = excavator.z + 3.0;
-      }
+    if (!becoController) return;
+    if (becoController.active) {
+      becoController.active = false;
+      const exit = becoController.getExitSpot();
+      player.x = exit.x;
+      player.z = exit.z;
       player.y = muralGlbLoaded ? getGroundHeightAt(player.x, player.z) : 0;
       player.vy = 0;
       player.onGround = true;
-      student.group.visible = true;
+      if (heroController) {
+        heroController.root.visible = true;
+        heroController.teleport(player.x, player.y, player.z, player.yaw + Math.PI);
+      } else {
+        fallbackStudent.group.visible = true;
+      }
       setTool(tool);
     } else if (isNearExcavator()) {
       const held = physics.getHeldBlockIdx();
       if (held !== null) physics.releaseChunk(held);
-      excavator.active = true;
-      student.group.visible = false;
+      becoController.active = true;
+      excavAimYaw = becoController.yaw + becoController.hydraulics.turretYaw;
+      excavAimPitch = THREE.MathUtils.clamp(excavAimPitch, -0.4, 1.35);
+      if (heroController) heroController.root.visible = false;
+      fallbackStudent.group.visible = false;
       uiTool.textContent = 'Excavator (E)';
     }
     syncActionLabel();
   }
 
+  function triggerExcavatorSmash(): void {
+    if (!becoController?.active) return;
+    const order: ('wall_smash' | 'high_rip' | 'scoop')[] = ['wall_smash', 'high_rip', 'scoop'];
+    const kind = excavAimPitch > 0.55 ? 'high_rip' : order[excavAttackIdx++ % order.length];
+    becoController.triggerAttack(kind);
+    audio.playHammerHit(1.2);
+    cameraShake = Math.min(0.24, cameraShake + 0.06);
+  }
+
   function handleJumpOrSmash(): void {
     void audio.unlockAndPreload();
-    if (excavator?.active) {
-      excavator.triggerDemolish();
-      audio.playHammerHit(1.25);
-      cameraShake = Math.min(0.24, cameraShake + 0.06);
+    if (becoController?.active) {
+      triggerExcavatorSmash();
       return;
     }
-    if (player.onGround) {
+    if (heroController) {
+      jumpQueued = true;
+    } else if (player.onGround) {
       player.vy = PLAYER_JUMP_VEL;
       player.onGround = false;
     }
   }
 
-  function canWalkTo(nx: number, nz: number, curY = player.y): boolean {
+  function canWalkFallback(nx: number, nz: number, curY = player.y): boolean {
     if (!pointInPolygonXZ(nx, nz, walkablePoly)) return false;
     const playerRadius = 0.34;
     for (const obs of gateObstacles) {
@@ -528,74 +702,32 @@ async function boot(): Promise<void> {
     for (const mo of monumentObstacles) {
       if (Math.hypot(nx - mo.x, nz - mo.z) < mo.radius + playerRadius) return false;
     }
-    // Keep player from clipping into mural plinth / stele / pillar walls unless jumping above ledge height
-    if (muralGlbLoaded) {
-      const targetH = getGroundHeightAt(nx, nz);
-      if (targetH > curY + STEP_UP_MAX) return false;
-    }
-    // Dynamic parked excavator footprint
-    if (excavator && !excavator.active) {
-      if (Math.hypot(nx - excavator.x, nz - excavator.z) < 2.2 + playerRadius) return false;
-    }
+    if (muralGlbLoaded && getGroundHeightAt(nx, nz) > curY + STEP_UP_MAX) return false;
     return true;
   }
 
-  function canDriveExcavatorTo(nx: number, nz: number): boolean {
-    if (!pointInPolygonXZ(nx, nz, walkablePoly)) return false;
-    // Keep heavy excavator tracks clear of the mural plinth & steps while boom easily reaches portrait!
-    if (Math.hypot(nx - MURAL.centerX, nz - MURAL.centerZ) < 7.8) return false;
-    for (const obs of gateObstacles) {
-      if (obs.radius !== undefined && Math.hypot(nx - obs.x, nz - obs.z) < obs.radius + 1.8) return false;
-    }
-    return true;
-  }
-
-  function executeHammerImpact(power = 1.0, radiusScale = 1.0): void {
-    raycaster.setFromCamera(centerNdc, camera);
-    const hits = raycaster.intersectObject(mural.hitPlane);
-    if (hits.length > 0 && hits[0].distance < 10.2) {
-      const hitPt = hits[0].point;
-      const res = mural.shatterAt(hitPt, 0.58 * radiusScale, 1.15 * power);
-      const totalLost = res.broken + res.collapsed;
-      if (totalLost > 0) {
-        audio.playHammerHit(Math.min(1.35, 0.8 + totalLost * 0.04));
-        audio.playRubbleImpact(220 + totalLost * 40);
-        if (totalLost >= 4) audio.playConcreteBreak(totalLost);
-        vfx.spawnShatterBurst(hitPt, muralOutNormal, Math.min(2.2, 0.85 + totalLost * 0.09));
-        for (let i = 0; i < Math.min(2, res.impactPositions.length); i++) {
-          vfx.spawnShatterBurst(res.impactPositions[i], muralOutNormal, 0.65);
-        }
-        cameraShake = Math.min(0.24, cameraShake + 0.08 + totalLost * 0.007);
-        updateUI();
-      } else {
-        audio.playHammerHit(0.55);
-        vfx.spawnShatterBurst(hitPt, muralOutNormal, 0.42);
-        cameraShake = Math.min(0.16, cameraShake + 0.03);
-      }
-    } else {
-      audio.playHammerHit(0.38);
-    }
-  }
-
-  /** Hold-to-drill jackhammer pulse with continuous dust & vibration */
   function executeBreakerPulse(): void {
     raycaster.setFromCamera(centerNdc, camera);
     const hits = raycaster.intersectObject(mural.hitPlane);
     if (hits.length > 0 && hits[0].distance < 9.5) {
       const hitPt = hits[0].point;
-      const res = mural.shatterAt(hitPt, 0.52, 1.25);
+      const res = mural.applyImpact({
+        tool: 'breaker',
+        point: hitPt,
+        normal: muralOutNormal.clone(),
+        force: 120,
+        radius: 0.54,
+      });
       const totalLost = res.broken + res.collapsed;
       vfx.spawnShatterBurst(hitPt, muralOutNormal, totalLost > 0 ? 1.15 : 0.55);
       cameraShake = Math.min(0.20, cameraShake + 0.045);
       if (totalLost > 0) {
         audio.playConcreteBreak(Math.max(4, totalLost));
         audio.playRubbleImpact(180 + totalLost * 35);
-        updateUI();
       } else {
         audio.playHammerHit(0.45);
       }
     } else {
-      // Drill dust/vibration feedback even when hitting steps/plinth
       const groundHits = raycaster.intersectObjects(sprayTargets, false);
       if (groundHits.length > 0 && groundHits[0].distance < 6.5) {
         vfx.spawnGroundPuff(groundHits[0].point, 0.65);
@@ -605,7 +737,6 @@ async function boot(): Promise<void> {
     }
   }
 
-  /** Spray BOTH the mural portrait (persistent UV + drips) AND ground/steps/plinth (pooled decals) */
   function trySprayAtCrosshair(): void {
     raycaster.setFromCamera(centerNdc, camera);
     const cap = caps[capIdx];
@@ -675,7 +806,7 @@ async function boot(): Promise<void> {
       y: dir.y * speed + 2.8,
       z: dir.z * speed,
     });
-    student.triggerThrow();
+    fallbackStudent.triggerThrow();
     audio.playRubbleImpact(260);
     cameraShake = Math.min(0.16, cameraShake + 0.04);
     syncActionLabel();
@@ -684,15 +815,35 @@ async function boot(): Promise<void> {
 
   function triggerPrimaryAction(): void {
     void audio.unlockAndPreload();
-    if (excavator?.active) {
-      excavator.triggerDemolish();
-      audio.playHammerHit(1.2);
-      cameraShake = Math.min(0.24, cameraShake + 0.06);
+    if (becoController?.active) {
+      triggerExcavatorSmash();
       return;
     }
     if (throwHeldChunk()) return;
+
     if (tool === 'hammer') {
-      student.triggerSwing(() => executeHammerImpact(1.0, 1.0));
+      swingCount++;
+      const heavy = swingCount % 3 === 0;
+      if (heroController) {
+        // Use exact HeroPhysicsController swept Weapon_Socket steel-head swing!
+        heroController.triggerHammerSwing(heavy, player.pitch, player.yaw + Math.PI);
+      } else {
+        fallbackStudent.triggerSwing(() => {
+          raycaster.setFromCamera(centerNdc, camera);
+          const hits = raycaster.intersectObject(mural.hitPlane);
+          if (hits.length > 0 && hits[0].distance < 10.2) {
+            mural.applyImpact({
+              tool: 'hammer',
+              point: hits[0].point,
+              normal: muralOutNormal.clone(),
+              force: heavy ? 140 : 95,
+              heavy,
+            });
+          } else {
+            audio.playHammerHit(0.38);
+          }
+        });
+      }
     } else if (tool === 'breaker') {
       executeBreakerPulse();
       drillCooldown = 0.16;
@@ -704,7 +855,6 @@ async function boot(): Promise<void> {
     }
   }
 
-  // Keyboard controls
   window.addEventListener('keydown', (e) => {
     keys[e.code] = true;
     void audio.unlockAndPreload();
@@ -717,12 +867,12 @@ async function boot(): Promise<void> {
     if (e.code === 'Digit3') setTool('hands');
     if (e.code === 'Digit4') setTool('breaker');
     if (e.code === 'KeyE') {
-      if (excavator?.active || isNearExcavator()) toggleExcavator();
+      if (becoController?.active || isNearExcavator()) toggleExcavator();
       else cycleColor();
     }
     if (e.code === 'KeyC') cycleColor();
-    if (e.code === 'KeyQ') cycleCap();
-    if (e.code === 'KeyF' && !excavator?.active) tryGrabOrDropChunk();
+    if (e.code === 'KeyQ' && !becoController?.active) cycleCap();
+    if (e.code === 'KeyF' && !becoController?.active) tryGrabOrDropChunk();
     if (e.code === 'KeyM') toggleMute();
     if (e.code === 'KeyR') resetAll();
   });
@@ -730,7 +880,6 @@ async function boot(): Promise<void> {
     keys[e.code] = false;
   });
 
-  // Mouse controls (pointer lock + drag fallback)
   renderer.domElement.addEventListener('mousedown', (e) => {
     if (e.button !== 0) return;
     isPointerDown = true;
@@ -753,8 +902,9 @@ async function boot(): Promise<void> {
   });
   window.addEventListener('mousemove', (e) => {
     if (document.pointerLockElement === renderer.domElement) {
-      if (excavator?.active) {
-        pendingExcavAim -= e.movementX * 0.0022;
+      if (becoController?.active) {
+        excavAimYaw -= e.movementX * 0.0032;
+        excavAimPitch = THREE.MathUtils.clamp(excavAimPitch - e.movementY * 0.003, -0.4, 1.35);
       } else {
         player.yaw -= e.movementX * 0.0024;
         player.pitch = Math.max(-0.62, Math.min(0.85, player.pitch - e.movementY * 0.0022));
@@ -764,8 +914,9 @@ async function boot(): Promise<void> {
       const dy = e.clientY - lastMouseY;
       lastMouseX = e.clientX;
       lastMouseY = e.clientY;
-      if (excavator?.active) {
-        pendingExcavAim -= dx * 0.004;
+      if (becoController?.active) {
+        excavAimYaw -= dx * 0.0055;
+        excavAimPitch = THREE.MathUtils.clamp(excavAimPitch - dy * 0.005, -0.4, 1.35);
       } else {
         player.yaw -= dx * 0.004;
         player.pitch = Math.max(-0.62, Math.min(0.85, player.pitch - dy * 0.0035));
@@ -794,8 +945,9 @@ async function boot(): Promise<void> {
         const dy = t.clientY - lookLastY;
         lookLastX = t.clientX;
         lookLastY = t.clientY;
-        if (excavator?.active) {
-          pendingExcavAim -= dx * 0.0045;
+        if (becoController?.active) {
+          excavAimYaw -= dx * 0.006;
+          excavAimPitch = THREE.MathUtils.clamp(excavAimPitch - dy * 0.0055, -0.4, 1.35);
         } else {
           player.yaw -= dx * 0.0048;
           player.pitch = Math.max(-0.62, Math.min(0.85, player.pitch - dy * 0.0042));
@@ -872,7 +1024,6 @@ async function boot(): Promise<void> {
     joyZone.addEventListener('touchcancel', resetJoystick, { passive: true });
   }
 
-  // Touch / click buttons (double-fire guarded)
   const bindBtn = (el: HTMLElement | null, onDown: () => void, onUp?: () => void) => {
     if (!el) return;
     let touched = false;
@@ -909,36 +1060,65 @@ async function boot(): Promise<void> {
   bindBtn(document.getElementById('btn-reset'), resetAll);
   bindBtn(btnMute, toggleMute);
 
-  // Optional clean read-only/inspection hook enabled only with `?debug=1` (used for automated headless screenshot proof)
+  // Inspection hook enabled only with `?debug=1`
   if (new URLSearchParams(window.location.search).has('debug')) {
     (window as unknown as Record<string, unknown>).__bbDebug = {
       teleport: (x: number, z: number, yaw: number, pitch = 0.08, y?: number) => {
+        const ty = y ?? (muralGlbLoaded ? getGroundHeightAt(x, z) : 0);
         player.x = x;
         player.z = z;
+        player.y = ty;
         player.yaw = yaw;
         player.pitch = pitch;
-        player.y = y ?? (muralGlbLoaded ? getGroundHeightAt(x, z) : 0);
         player.vy = 0;
         player.onGround = true;
-        const targetCamX = player.x + Math.sin(player.yaw) * 3.35 + Math.cos(player.yaw) * 0.62;
-        const targetCamZ = player.z + Math.cos(player.yaw) * 3.35 - Math.sin(player.yaw) * 0.62;
-        const targetCamY = player.y + Math.max(0.45, 2.05 - Math.sin(player.pitch) * 1.45);
+        heroController?.teleport(x, ty, z, yaw + Math.PI);
+        const targetCamX = x + Math.sin(yaw) * 3.35 + Math.cos(yaw) * 0.62;
+        const targetCamZ = z + Math.cos(yaw) * 3.35 - Math.sin(yaw) * 0.62;
+        const targetCamY = ty + Math.max(0.45, 2.05 - Math.sin(pitch) * 1.45);
         smoothedCamPos.set(targetCamX, targetCamY, targetCamZ);
       },
       setTool: (t: PlayerTool) => setTool(t),
-      jump: () => handleJumpOrSmash(),
-      spray: () => trySprayAtCrosshair(),
-      smash: () => executeHammerImpact(1.0, 1.2),
+      heroSwing: (heavy = false, pitch = 0.05) =>
+        heroController?.triggerHammerSwing(heavy, pitch, player.yaw + Math.PI) ?? false,
       toggleExcavator: () => toggleExcavator(),
-      excavSmash: () => excavator?.triggerDemolish(),
-      renderOnce: () => composer.render(),
-      getState: () => ({
-        player: { ...player },
-        tool,
-        intact: mural.intactCount,
-        loadedGlbCount,
-        excavator: excavator ? { active: excavator.active, x: excavator.x, z: excavator.z, yaw: excavator.yaw } : null,
-      }),
+      setExcavAim: (yaw: number, pitch: number) => {
+        excavAimYaw = yaw;
+        excavAimPitch = THREE.MathUtils.clamp(pitch, -0.4, 1.35);
+      },
+      excavSmash: () => triggerExcavatorSmash(),
+      spray: () => trySprayAtCrosshair(),
+      getState: () => {
+        const tip = becoController ? becoController.getBucketTipWorldPos(new THREE.Vector3()) : null;
+        return {
+          loadedGlbCount,
+          mainGateGlbVisible: Boolean(mainGateGlbRoot?.visible),
+          fallbackGateVisible: Boolean(backdrop.mainGate?.group?.visible),
+          heroActive: Boolean(heroController),
+          weaponHammerAttached: Boolean(weaponHammer),
+          weaponBreakerAttached: Boolean(weaponBreaker),
+          weaponSprayAttached: Boolean(weaponSpray),
+          intact: mural.intactCount,
+          liveHitTargets: mural.getHitTargets().length,
+          player: { ...player },
+          heroRotDeg: heroController ? +THREE.MathUtils.radToDeg(heroController.root.rotation.x).toFixed(2) : 0,
+          beco: becoController
+            ? {
+                active: becoController.active,
+                pos: [
+                  +becoController.root.position.x.toFixed(2),
+                  +becoController.root.position.y.toFixed(2),
+                  +becoController.root.position.z.toFixed(2),
+                ],
+                chassisPitchDeg: +THREE.MathUtils.radToDeg(becoController.chassisPitchRock).toFixed(2),
+                boomLiftDeg: +THREE.MathUtils.radToDeg(becoController.hydraulics.boomLift).toFixed(1),
+                stickExtDeg: +THREE.MathUtils.radToDeg(becoController.hydraulics.stickExt).toFixed(1),
+                bucketCurlDeg: +THREE.MathUtils.radToDeg(becoController.hydraulics.bucketCurl).toFixed(1),
+                bucketTip: tip ? [+tip.x.toFixed(2), +tip.y.toFixed(2), +tip.z.toFixed(2)] : null,
+              }
+            : null,
+        };
+      },
     };
   }
 
@@ -950,7 +1130,6 @@ async function boot(): Promise<void> {
     const dt = Math.min(0.05, rawDtMs / 1000);
     prev = now;
 
-    // Smooth adaptive pixel-ratio governor
     if (rawDtMs > 1 && rawDtMs < 100) {
       dprSampleSum += rawDtMs;
       dprSampleCount++;
@@ -968,59 +1147,49 @@ async function boot(): Promise<void> {
       }
     }
 
-    let fwd = (keys['KeyW'] ? 1 : 0) - (keys['KeyS'] ? 1 : 0) + joyVec.y;
-    let side = (keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0) + joyVec.x;
+    const fwd = THREE.MathUtils.clamp((keys['KeyW'] ? 1 : 0) - (keys['KeyS'] ? 1 : 0) + joyVec.y, -1, 1);
+    const side = THREE.MathUtils.clamp((keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0) + joyVec.x, -1, 1);
     const sprinting = Boolean(keys['ShiftLeft'] || keys['ShiftRight'] || joyVec.sprint);
     const holdingPrimary = isPointerDown || isTouchActionDown;
+    const muralHitTargets = mural.getHitTargets();
 
-    // ---- Excavator driving & demolition mode ----
-    if (excavator && excavator.active) {
-      const qTurn = (keys['KeyQ'] ? -1 : 0);
-      const events = excavator.update(
+    // ---- Excavator driving + full-range high-reach hydraulic demolition ----
+    if (becoController && becoController.active) {
+      if (keys['ArrowUp']) excavAimPitch = THREE.MathUtils.clamp(excavAimPitch + 1.15 * dt, -0.4, 1.35);
+      if (keys['ArrowDown']) excavAimPitch = THREE.MathUtils.clamp(excavAimPitch - 1.15 * dt, -0.4, 1.35);
+      const turretKey = (keys['KeyQ'] ? 1 : 0) - (keys['KeyZ'] ? 1 : 0);
+      if (turretKey !== 0) excavAimYaw += turretKey * 1.1 * dt;
+
+      becoController.update(
         dt,
-        { fwd: THREE.MathUtils.clamp(fwd, -1, 1), turn: THREE.MathUtils.clamp(side + qTurn, -1, 1), turretAim: pendingExcavAim },
-        canDriveExcavatorTo
+        {
+          throttle: fwd,
+          steer: side,
+          aimYaw: excavAimYaw,
+          aimPitch: excavAimPitch,
+        },
+        muralHitTargets
       );
-      pendingExcavAim = 0;
 
-      // Sync player position to excavator cab for distance/reset/exit
-      player.x = excavator.x;
-      player.z = excavator.z;
+      player.x = becoController.root.position.x;
+      player.z = becoController.root.position.z;
       player.y = 0;
-      player.yaw = excavator.yaw;
 
-      for (const ev of events) {
-        const res = mural.shatterAt(ev.worldPoint, ev.radiusM, ev.forceScale);
-        const totalLost = res.broken + res.collapsed;
-        vfx.spawnShatterBurst(ev.worldPoint, muralOutNormal, 2.2);
-        cameraShake = Math.min(0.32, cameraShake + 0.16);
-        audio.playConcreteBreak(Math.max(8, totalLost));
-        audio.playRubbleImpact(420 + totalLost * 25);
-        if (totalLost > 0) updateUI();
-      }
-
-      // Dramatic wide demolition camera behind & above the excavator cab looking past the boom
-      const backX = excavator.x - Math.sin(excavator.yaw) * 11.4;
-      const backZ = excavator.z - Math.cos(excavator.yaw) * 11.4;
+      // Camera orbits cleanly behind the turret aim direction so aiming UP shows the full 11.1 m mural top!
+      const bp = becoController.root.position;
+      const backDist = 12.2;
+      const backX = bp.x - Math.sin(excavAimYaw) * backDist;
+      const backZ = bp.z - Math.cos(excavAimYaw) * backDist;
+      const camY = Math.max(3.2, 6.2 - Math.sin(Math.min(1.0, excavAimPitch)) * 2.2);
+      const lookY = Math.max(2.5, 4.4 + excavAimPitch * 5.2);
       const camAlpha = 1 - Math.exp(-9 * dt);
-      smoothedCamPos.lerp(tmpVec.set(backX, 6.4, backZ), camAlpha);
+      smoothedCamPos.lerp(tmpVec.set(backX, camY, backZ), camAlpha);
       smoothedLookAt.lerp(
-        tmpVec.set(
-          excavator.x + Math.sin(excavator.yaw) * 9.5,
-          4.2,
-          excavator.z + Math.cos(excavator.yaw) * 9.5
-        ),
+        tmpVec.set(bp.x + Math.sin(excavAimYaw) * 9.5, lookY, bp.z + Math.cos(excavAimYaw) * 9.5),
         camAlpha
       );
-      let sx = 0, sy = 0;
-      if (cameraShake > 0.001) {
-        sx = (Math.random() - 0.5) * cameraShake;
-        sy = (Math.random() - 0.5) * cameraShake;
-        cameraShake *= Math.exp(-10 * dt);
-      } else {
-        cameraShake = 0;
-      }
-      camera.position.set(smoothedCamPos.x + sx, smoothedCamPos.y + sy, smoothedCamPos.z);
+
+      camera.position.copy(smoothedCamPos).add(becoController.shakeOffset);
       camera.lookAt(smoothedLookAt);
 
       if (btnExcav) {
@@ -1028,55 +1197,12 @@ async function boot(): Promise<void> {
         btnExcav.textContent = 'EXIT';
       }
       uiPrompt.style.display = 'block';
-      uiPrompt.textContent = 'WASD Drive · Click/Space SMASH · E Exit';
+      uiPrompt.textContent = `WASD Drive · Mouse Aim (${Math.round(THREE.MathUtils.radToDeg(becoController.hydraulics.boomLift))}°) · Click SMASH · E Exit`;
     } else {
-      // Idle-animate parked excavator
-      if (excavator) excavator.update(dt, { fwd: 0, turn: 0, turretAim: 0 }, canDriveExcavatorTo);
+      // Keep parked excavator physics settled & idle-animated (passes live hitTargets every frame!)
+      becoController?.update(dt, { throttle: 0, steer: 0 }, muralHitTargets);
 
-      // ---- On-foot movement + smooth stair step-up + jump physics ----
-      let actualSpeed = 0;
-      const inputLen = Math.hypot(fwd, side);
-      if (inputLen > 0.08) {
-        const spd = sprinting ? 8.2 : 4.9;
-        if (inputLen > 1) {
-          fwd /= inputLen;
-          side /= inputLen;
-        }
-        const vx = (-Math.sin(player.yaw) * fwd + Math.cos(player.yaw) * side) * spd * dt;
-        const vz = (-Math.cos(player.yaw) * fwd - Math.sin(player.yaw) * side) * spd * dt;
-        const prevX = player.x;
-        const prevZ = player.z;
-        if (canWalkTo(player.x + vx, player.z + vz)) {
-          player.x += vx;
-          player.z += vz;
-        } else if (canWalkTo(player.x + vx, player.z)) {
-          player.x += vx;
-        } else if (canWalkTo(player.x, player.z + vz)) {
-          player.z += vz;
-        }
-        actualSpeed = Math.hypot(player.x - prevX, player.z - prevZ) / Math.max(dt, 1e-4);
-      }
-
-      // Vertical physics: follow exact mural stairs (0.20/0.40/0.60) & plinth tops (1.52/2.12)
-      const supportY = muralGlbLoaded ? getGroundHeightAt(player.x, player.z) : 0;
-      if (!player.onGround || player.y > supportY + 0.04) {
-        player.vy -= PLAYER_GRAVITY * dt;
-        player.y += player.vy * dt;
-        if (player.y <= supportY) {
-          player.y = supportY;
-          player.vy = 0;
-          player.onGround = true;
-        } else {
-          player.onGround = false;
-        }
-      } else {
-        // Smooth grounded snap onto stair tread so hero legs NEVER sink!
-        player.y = supportY;
-        player.vy = 0;
-        player.onGround = true;
-      }
-
-      // Continuous hold-to-spray (key 2)
+      // ---- On-foot hero ----
       const isSpraying = holdingPrimary && tool === 'spray' && physics.getHeldBlockIdx() === null;
       if (isSpraying) {
         sprayCooldown -= dt;
@@ -1086,7 +1212,6 @@ async function boot(): Promise<void> {
         }
       }
 
-      // Continuous hold-to-drill jackhammer (key 4) with vibration + dust + block shatter!
       const isDrilling = holdingPrimary && tool === 'breaker' && physics.getHeldBlockIdx() === null;
       if (isDrilling) {
         drillCooldown -= dt;
@@ -1095,22 +1220,94 @@ async function boot(): Promise<void> {
           drillCooldown = 0.16;
         }
       }
-      student.setDrilling(isDrilling);
+      if (weaponBreakerInner) {
+        if (isDrilling) {
+          drillVibTime += dt * 78;
+          weaponBreakerInner.position.set(
+            (Math.random() - 0.5) * 0.015,
+            Math.sin(drillVibTime) * 0.025,
+            Math.cos(drillVibTime * 1.3) * 0.018
+          );
+        } else {
+          weaponBreakerInner.position.set(0, 0, 0);
+        }
+      }
 
-      student.group.position.set(player.x, player.y, player.z);
-      student.group.rotation.y = player.yaw;
-      student.update(dt, {
-        speed: actualSpeed,
-        sprinting,
-        pitch: player.pitch,
-        tool,
-        isSpraying,
-        isDrilling,
-        isHoldingChunk: physics.getHeldBlockIdx() !== null,
-        onGround: player.onGround,
-      });
+      if (heroController) {
+        // Physics-driven HeroPhysicsController with live mural hitTargets every frame!
+        heroController.update(
+          dt,
+          {
+            moveX: side,
+            moveZ: -fwd,
+            sprint: sprinting,
+            jump: jumpQueued,
+            cameraYaw: player.yaw,
+            aimPitch: player.pitch,
+          },
+          muralHitTargets
+        );
+        jumpQueued = false;
+        player.x = heroController.root.position.x;
+        player.y = heroController.root.position.y;
+        player.z = heroController.root.position.z;
+        player.onGround = heroController.grounded;
+      } else {
+        // Fallback procedural character while student-hero.glb loads
+        let actualSpeed = 0;
+        const inputLen = Math.hypot(fwd, side);
+        if (inputLen > 0.08) {
+          let fn = fwd;
+          let sn = side;
+          if (inputLen > 1) {
+            fn /= inputLen;
+            sn /= inputLen;
+          }
+          const spd = sprinting ? 8.2 : 4.9;
+          const vx = (-Math.sin(player.yaw) * fn + Math.cos(player.yaw) * sn) * spd * dt;
+          const vz = (-Math.cos(player.yaw) * fn - Math.sin(player.yaw) * sn) * spd * dt;
+          const px0 = player.x;
+          const pz0 = player.z;
+          if (canWalkFallback(player.x + vx, player.z + vz)) {
+            player.x += vx;
+            player.z += vz;
+          } else if (canWalkFallback(player.x + vx, player.z)) {
+            player.x += vx;
+          } else if (canWalkFallback(player.x, player.z + vz)) {
+            player.z += vz;
+          }
+          actualSpeed = Math.hypot(player.x - px0, player.z - pz0) / Math.max(dt, 1e-4);
+        }
+        const supportY = muralGlbLoaded ? getGroundHeightAt(player.x, player.z) : 0;
+        if (!player.onGround || player.y > supportY + 0.04) {
+          player.vy -= PLAYER_GRAVITY * dt;
+          player.y += player.vy * dt;
+          if (player.y <= supportY) {
+            player.y = supportY;
+            player.vy = 0;
+            player.onGround = true;
+          }
+        } else {
+          player.y = supportY;
+          player.vy = 0;
+          player.onGround = true;
+        }
+        fallbackStudent.group.position.set(player.x, player.y, player.z);
+        fallbackStudent.group.rotation.y = player.yaw;
+        fallbackStudent.setDrilling(isDrilling);
+        fallbackStudent.update(dt, {
+          speed: actualSpeed,
+          sprinting,
+          pitch: player.pitch,
+          tool,
+          isSpraying,
+          isDrilling,
+          isHoldingChunk: physics.getHeldBlockIdx() !== null,
+          onGround: player.onGround,
+        });
+      }
 
-      // Third-person over-shoulder camera (follows player.y cleanly up stairs/jumps!)
+      // Third-person over-shoulder camera
       const camDist = 3.35;
       const camRight = 0.62;
       const targetCamX = player.x + Math.sin(player.yaw) * camDist + Math.cos(player.yaw) * camRight;
@@ -1128,14 +1325,18 @@ async function boot(): Promise<void> {
         cameraShake = 0;
       }
 
-      camera.position.set(smoothedCamPos.x + shakeX, smoothedCamPos.y + shakeY, smoothedCamPos.z);
+      const heroShake = heroController ? heroController.shakeOffset : tmpVec.set(0, 0, 0);
+      camera.position.set(
+        smoothedCamPos.x + shakeX + (heroController ? heroShake.x : 0),
+        smoothedCamPos.y + shakeY + (heroController ? heroShake.y : 0),
+        smoothedCamPos.z + (heroController ? heroShake.z : 0)
+      );
       camera.lookAt(
         player.x - Math.sin(player.yaw) * 12,
         player.y + 1.78 + Math.sin(player.pitch) * 10.5,
         player.z - Math.cos(player.yaw) * 12
       );
 
-      // Held chunk & contextual HUD prompts (grab / excavator enter)
       const nearExc = isNearExcavator();
       if (btnExcav) {
         btnExcav.style.display = nearExc ? 'flex' : 'none';
@@ -1186,7 +1387,7 @@ async function boot(): Promise<void> {
       }
     }
 
-    // Thrown rubble chunks slam & shatter intact mural blocks (high overhangs included)
+    // Thrown rubble chunks shatter intact mural blocks
     for (const rec of physics.dynamicChunks.values()) {
       if (!rec.thrown) continue;
       const lv = rec.body.linvel();
