@@ -1,23 +1,7 @@
 /**
  * heroPhysicsController.js — Heavy Grounded Locomotion & Pro 2-Bone IK Hammer Impact Engine
- * Pairs directly with `public/assets/models/student-hero.glb` (v6, 26 bones + Weapon_Socket)
- * and `muralDemolitionSystem.js` (v4).
- *
- * Zero-compromise physics features:
- *  1. Root-space `Weapon_Socket` tracking: attach two-handed tools (`sledgehammer.glb`,
- *     `concrete-breaker.glb`) directly to `Weapon_Socket` (local +Y = shaft axis 0..0.88m,
- *     head center at y = 0.78m) so both IK-solved hands stay locked to the handle across
- *     the entire sliding-grip wind-up, whip, and concrete recoil!
- *  2. True swept steel-head physics: tracks `Weapon_Socket` head world position every frame
- *     during the active whip window (t = 0.44..0.62), computes true head tip velocity `v_head`
- *     (m/s) and kinetic momentum (`m_head * v_head`), and fires swept raycasts directly into
- *     `muralDemolitionSystem.applyImpact(...)`.
- *  3. Visceral concrete impact feedback: 65–90ms hit-stop time dilation (6% micro-crawl),
- *     damped 3D camera shake impulse, hero backward recoil knockback, and bone-driven
- *     upper-body aim pitch so every strike hits exactly where the crosshair points.
- *  4. Grounded Rapier3D character controller (0.28m radius x 1.74m height capsule) with
- *     plaza auto-step, acceleration/braking inertia, sprint lean, dynamic rubble pushing,
- *     and footstep phase callbacks synced to `Walk` / `Run`.
+ * Standalone JS mirror of `src/physics/heroPhysicsController.ts`.
+ * Pairs directly with `public/assets/models/student-hero.glb` (26 bones + Weapon_Socket).
  */
 
 import * as THREE from 'three';
@@ -26,16 +10,19 @@ const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
 const _q1 = new THREE.Quaternion();
+const _tmpBox = new THREE.Box3();
+const _tmpSphere = new THREE.Sphere();
 
 export class HeroPhysicsController {
   /**
    * @param {Object} opts
-   * @param {THREE.Object3D} opts.heroRoot        GLTF scene root from student-hero.glb (v6)
-   * @param {THREE.AnimationClip[]} opts.clips    GLTF animations array (8 clips)
+   * @param {THREE.Object3D} opts.heroRoot        GLTF scene root from student-hero.glb
+   * @param {THREE.AnimationClip[]} opts.clips    GLTF animations array
    * @param {Object} opts.rapier                  Initialized @dimforge/rapier3d-compat module
    * @param {Object} opts.world                   Active RAPIER.World instance
    * @param {THREE.Vector3} [opts.startPos]       Spawn position (default: 0, 0, 0)
-   * @param {Object} [opts.demolitionSystem]      Optional MuralDemolitionSystem instance
+   * @param {number} [opts.startYaw]              Initial heading in radians
+   * @param {Object} [opts.demolitionSystem]      Optional MuralDemolitionSystem / MuralDestructionGrid instance
    * @param {Function} [opts.onFootstep]          Callback ({ position, speed, isRunning })
    * @param {Function} [opts.onHammerImpact]      Callback ({ point, normal, impulse, speedMps, heavy })
    */
@@ -45,6 +32,7 @@ export class HeroPhysicsController {
     rapier,
     world,
     startPos = new THREE.Vector3(0, 0, 0),
+    startYaw = 0,
     demolitionSystem = null,
     onFootstep = null,
     onHammerImpact = null,
@@ -56,12 +44,12 @@ export class HeroPhysicsController {
     this.onFootstep = onFootstep;
     this.onHammerImpact = onHammerImpact;
 
-    // Locate rig & sockets baked into student-hero.glb (v6)
     this.rig = heroRoot.getObjectByName('StudentRig') || heroRoot;
     this.meta = this.rig.userData || {};
+
     this.sockets = {
-      weapon: heroRoot.getObjectByName('Weapon_Socket'), // Primary two-handed socket (sledgehammer / breaker)
-      handR: heroRoot.getObjectByName('Hand_R_Socket'),  // One-handed socket (spray can)
+      weapon: heroRoot.getObjectByName('Weapon_Socket'),
+      handR: heroRoot.getObjectByName('Hand_R_Socket'),
       handL: heroRoot.getObjectByName('Hand_L_Socket'),
       back: heroRoot.getObjectByName('Back_Socket'),
     };
@@ -71,13 +59,14 @@ export class HeroPhysicsController {
       head: heroRoot.getObjectByName('Head'),
     };
 
-    // Dimensions from glTF custom properties (1 unit = 1 m)
-    this.capsuleRadius = this.meta.capsule_radius_m ?? 0.28;
-    this.capsuleHeight = this.meta.capsule_height_m ?? 1.74;
+    const num = (k, d) => (typeof this.meta[k] === 'number' ? this.meta[k] : d);
+    this.capsuleRadius = num('capsule_radius_m', 0.28);
+    this.capsuleHeight = num('capsule_height_m', 1.74);
     this.capsuleHalfHeight = (this.capsuleHeight - 2 * this.capsuleRadius) * 0.5;
-    this.eyeHeight = this.meta.eye_height_m ?? 1.62;
-    this.walkSpeed = this.meta.walk_speed_mps ?? 2.15;
-    this.runSpeed = this.meta.run_speed_mps ?? 5.40;
+    this.eyeHeight = num('eye_height_m', 1.62);
+    this.walkSpeed = num('walk_speed_mps', 3.4);
+    this.runSpeed = num('run_speed_mps', 6.8);
+    this.facingYaw = startYaw;
 
     // Build Rapier Kinematic Position-Based Body + KinematicCharacterController
     const bodyDesc = rapier.RigidBodyDesc.kinematicPositionBased().setTranslation(
@@ -92,29 +81,28 @@ export class HeroPhysicsController {
     this.collider = world.createCollider(colDesc, this.body);
 
     this.charController = world.createCharacterController(0.02);
-    this.charController.enableAutostep(0.38, 0.22, true); // Climbs mural plaza steps smoothly
+    this.charController.enableAutostep(0.38, 0.22, true);
     this.charController.enableSnapToGround(0.35);
     this.charController.setMaxSlopeClimbAngle(Math.PI * 0.28);
     this.charController.setMinSlopeSlideAngle(Math.PI * 0.32);
-    this.charController.setApplyImpulsesToDynamicBodies(true); // Pushes concrete rubble chunks with feet!
-    this.charController.setCharacterMass(this.meta.mass_kg ?? 72.0);
+    this.charController.setApplyImpulsesToDynamicBodies(true);
+    this.charController.setCharacterMass(num('mass_kg', 72.0));
 
-    // Locomotion & inertia state
     this.velocity = new THREE.Vector3();
     this.verticalVel = 0;
     this.grounded = true;
-    this.facingYaw = 0;
     this.leanPitch = 0;
     this.leanRoll = 0;
     this.recoilVel = new THREE.Vector3();
-    this.equippedTool = 'hammer'; // 'none' | 'hammer' | 'breaker' | 'spray'
+    this.equippedTool = 'hammer';
 
-    // Camera shake & hit-stop state
     this.hitStopTimer = 0;
     this.shakeIntensity = 0;
     this.shakeOffset = new THREE.Vector3();
 
-    // Animation Mixer + Actions
+    this.root.position.set(startPos.x, startPos.y, startPos.z);
+    this.root.rotation.set(0, this.facingYaw, 0, 'YXZ');
+
     this.mixer = new THREE.AnimationMixer(this.root);
     this.actions = {};
     for (const clip of clips) {
@@ -123,7 +111,6 @@ export class HeroPhysicsController {
     this.currentAnim = null;
     this.playAnim('HammerIdle', 0.0);
 
-    // Active swing state & swept steel-head tracking along Weapon_Socket +Y axis
     this.swing = {
       active: false,
       heavy: false,
@@ -133,16 +120,37 @@ export class HeroPhysicsController {
       prevHeadPos: new THREE.Vector3(),
       hasPrevHead: false,
       aimPitch: 0,
-      headOffsetM: this.meta.hammer_head_offset_m ?? 0.78, // Local +Y distance from pommel to steel head center
+      headOffsetM: num('hammer_head_offset_m', 0.78),
       hammerHeadMassKg: 4.8,
     };
 
     this._prevStepPhase = 0;
+
+    this.weaponHolders = { hammer: null, breaker: null };
+    this.toolCarryState = {
+      hammer: { inHand: false, easeT: 1, startPos: new THREE.Vector3(), startQuat: new THREE.Quaternion() },
+      breaker: { inHand: false, easeT: 1, startPos: new THREE.Vector3(), startQuat: new THREE.Quaternion() },
+    };
+    // Hand_R_Socket has a flipped local frame (~178.6°); use spray-can reference transform
+    // (rot x = π/2, pos = (0, 0.04, 0.01)) for hammer; breaker child already has rot x = 0.52π.
+    this._carryTargets = {
+      hammer: {
+        pos: new THREE.Vector3(0, 0.04, 0.01),
+        quat: new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI * 0.5, 0, 0)),
+      },
+      breaker: {
+        pos: new THREE.Vector3(0, 0.04, 0.01),
+        quat: new THREE.Quaternion(),
+      },
+    };
+    this._zeroPos = new THREE.Vector3(0, 0, 0);
+    this._identQuat = new THREE.Quaternion();
+    this._carryEaseSec = 0.15;
   }
 
   /**
    * Attach a 3D weapon mesh to the appropriate socket.
-   * Two-handed tools ('hammer', 'breaker') attach to `Weapon_Socket` (IK-synced).
+   * Two-handed tools ('hammer', 'breaker') attach to `Weapon_Socket` (transferring to Hand_R_Socket while moving).
    * One-handed tools ('spray') attach to `Hand_R_Socket`.
    */
   attachWeaponMesh(mesh, toolType = 'hammer') {
@@ -153,6 +161,55 @@ export class HeroPhysicsController {
     socket.add(mesh);
     mesh.position.set(0, 0, 0);
     mesh.rotation.set(0, 0, 0);
+    if (toolType === 'hammer' || toolType === 'breaker') {
+      this.weaponHolders[toolType] = mesh;
+      this.toolCarryState[toolType].inHand = false;
+      this.toolCarryState[toolType].easeT = 1;
+      this.toolCarryState[toolType].startPos.set(0, 0, 0);
+      this.toolCarryState[toolType].startQuat.identity();
+    }
+  }
+
+  _setToolCarrySocket(toolType, toHand) {
+    const holder = this.weaponHolders[toolType];
+    const targetSocket = toHand ? this.sockets.handR : this.sockets.weapon;
+    if (!holder || !targetSocket) return;
+    const st = this.toolCarryState[toolType];
+    if (st.inHand === toHand && holder.parent === targetSocket) return;
+    this.root.updateMatrixWorld(true);
+    targetSocket.attach(holder);
+    st.inHand = toHand;
+    st.easeT = 0;
+    st.startPos.copy(holder.position);
+    st.startQuat.copy(holder.quaternion);
+  }
+
+  _updateToolCarry(dt, horizSpeed) {
+    if (!this.sockets.handR || !this.sockets.weapon) return;
+    for (const key of ['hammer', 'breaker']) {
+      const holder = this.weaponHolders[key];
+      if (!holder) continue;
+      const st = this.toolCarryState[key];
+
+      if (this.swing.active) {
+        if (st.inHand || holder.parent !== this.sockets.weapon) {
+          this._setToolCarrySocket(key, false);
+        }
+      } else if (horizSpeed > 0.35 && !st.inHand) {
+        this._setToolCarrySocket(key, true);
+      } else if (horizSpeed < 0.15 && st.inHand) {
+        this._setToolCarrySocket(key, false);
+      }
+
+      if (st.easeT < 1) {
+        st.easeT = Math.min(1, st.easeT + dt / this._carryEaseSec);
+        const k = st.easeT * st.easeT * (3 - 2 * st.easeT);
+        const targetPos = st.inHand ? this._carryTargets[key].pos : this._zeroPos;
+        const targetQuat = st.inHand ? this._carryTargets[key].quat : this._identQuat;
+        holder.position.lerpVectors(st.startPos, targetPos, k);
+        holder.quaternion.slerpQuaternions(st.startQuat, targetQuat, k);
+      }
+    }
   }
 
   setTool(toolName) {
@@ -162,16 +219,27 @@ export class HeroPhysicsController {
     }
   }
 
-  /**
-   * Trigger a two-handed sledgehammer strike.
-   * @param {boolean} heavy   false = Sliding-Grip Wall Cleave (HammerSwing), true = Overhead Wall Smash (HammerHeavySmash)
-   * @param {number} aimPitch Camera vertical aim pitch in radians (-0.45..+0.45)
-   */
-  triggerHammerSwing(heavy = false, aimPitch = 0) {
+  teleport(x, y, z, facingYaw) {
+    this.body.setTranslation({ x, y: y + this.capsuleHeight * 0.5, z }, true);
+    this.body.setNextKinematicTranslation({ x, y: y + this.capsuleHeight * 0.5, z });
+    this.velocity.set(0, 0, 0);
+    this.recoilVel.set(0, 0, 0);
+    this.verticalVel = 0;
+    this.grounded = true;
+    if (facingYaw !== undefined) this.facingYaw = facingYaw;
+    this.root.position.set(x, y, z);
+    this.root.rotation.set(0, this.facingYaw, 0, 'YXZ');
+  }
+
+  triggerHammerSwing(heavy = false, aimPitch = 0, facingYawOverride) {
     if (this.swing.active) return false;
     const clipName = heavy ? 'HammerHeavySmash' : 'HammerSwing';
     const act = this.actions[clipName];
     if (!act) return false;
+
+    if (facingYawOverride !== undefined) {
+      this.facingYaw = facingYawOverride;
+    }
 
     this.swing.active = true;
     this.swing.heavy = heavy;
@@ -181,12 +249,14 @@ export class HeroPhysicsController {
     this.swing.hasPrevHead = false;
     this.swing.aimPitch = THREE.MathUtils.clamp(aimPitch, -0.45, 0.45);
 
+    this._setToolCarrySocket('hammer', false);
+    this._setToolCarrySocket('breaker', false);
+
     act.reset();
     act.setLoop(THREE.LoopOnce, 1);
     act.clampWhenFinished = true;
     this.playAnim(clipName, 0.07);
 
-    // Forward lunge momentum burst into the strike
     const fwd = _v1.set(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
     this.velocity.addScaledVector(fwd, heavy ? 1.9 : 1.5);
     return true;
@@ -201,41 +271,35 @@ export class HeroPhysicsController {
     this.currentAnim = name;
   }
 
-  /**
-   * Per-frame update.
-   * @param {number} dt                      Delta time in seconds
-   * @param {Object} input                   { moveX, moveZ, sprint, jump, cameraYaw, aimPitch }
-   * @param {THREE.Object3D[]} [hitTargets]  Mural chunk meshes for swept steel-head raycast
-   */
   update(dt, input, hitTargets = []) {
     const safeDt = Math.min(dt, 0.05);
 
-    // 1. Hit-Stop Time Dilation (freezes animation at peak concrete crunch for visceral weight!)
     if (this.hitStopTimer > 0) {
       this.hitStopTimer = Math.max(0, this.hitStopTimer - safeDt);
       this._updateCameraShake(safeDt);
-      this.mixer.update(safeDt * 0.05); // 5% micro-crawl during impact freeze
+      this.mixer.update(safeDt * 0.05);
       return;
     }
 
-    // 2. Grounded Movement with True Acceleration, Braking Inertia & Turn Lean
-    const moveLen = Math.hypot(input.moveX || 0, input.moveZ || 0);
+    const moveX = input.moveX ?? 0;
+    const moveZ = input.moveZ ?? 0;
+    const moveLen = Math.hypot(moveX, moveZ);
     const isMoving = moveLen > 0.08;
     const isSprinting = Boolean(input.sprint) && isMoving && !this.swing.active;
     const speedLimit = this.swing.active
-      ? this.walkSpeed * 0.30
+      ? this.walkSpeed * 0.3
       : isSprinting
         ? this.runSpeed
         : this.walkSpeed;
 
     const desiredDir = _v1.set(0, 0, 0);
     if (isMoving) {
-      const camYaw = input.cameraYaw || 0;
+      const camYaw = input.cameraYaw ?? 0;
       const forward = _v2.set(-Math.sin(camYaw), 0, -Math.cos(camYaw));
       const right = _v3.set(Math.cos(camYaw), 0, -Math.sin(camYaw));
       desiredDir
-        .addScaledVector(forward, -(input.moveZ || 0))
-        .addScaledVector(right, input.moveX || 0)
+        .addScaledVector(forward, -moveZ)
+        .addScaledVector(right, moveX)
         .normalize();
 
       const targetYaw = Math.atan2(desiredDir.x, desiredDir.z);
@@ -256,17 +320,15 @@ export class HeroPhysicsController {
     this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, desiredDir.x * speedLimit, Math.min(1, accel * safeDt));
     this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, desiredDir.z * speedLimit, Math.min(1, accel * safeDt));
 
-    // Apply decaying concrete-impact recoil knockback
     this.velocity.addScaledVector(this.recoilVel, safeDt * 8.0);
     this.recoilVel.multiplyScalar(Math.exp(-12.0 * safeDt));
 
     if (this.grounded) {
-      this.verticalVel = input.jump && !this.swing.active ? 5.2 : -0.5;
+      this.verticalVel = input.jump && !this.swing.active ? 7.6 : -0.5;
     } else {
       this.verticalVel = Math.max(-22.0, this.verticalVel - 18.5 * safeDt);
     }
 
-    // Rapier Character Controller collision sweep (pushes fallen concrete rubble!)
     this.charController.computeColliderMovement(this.collider, {
       x: this.velocity.x * safeDt,
       y: this.verticalVel * safeDt,
@@ -288,7 +350,6 @@ export class HeroPhysicsController {
     this.leanPitch = THREE.MathUtils.lerp(this.leanPitch, targetLeanPitch, 8 * safeDt);
     this.root.rotation.set(this.leanPitch, this.facingYaw, this.leanRoll, 'YXZ');
 
-    // 3. Update Animation State & Swept Steel-Head Impact Detection
     if (this.swing.active) {
       this._updateHammerSwing(safeDt, hitTargets);
     } else {
@@ -296,8 +357,8 @@ export class HeroPhysicsController {
     }
 
     this.mixer.update(safeDt);
+    this._updateToolCarry(safeDt, horizSpeed);
 
-    // 4. Procedural Upper-Body Aim Pitch
     if (this.swing.active && this.bones.spine && this.bones.chest) {
       this.bones.spine.rotation.x += this.swing.aimPitch * 0.45;
       this.bones.chest.rotation.x += this.swing.aimPitch * 0.55;
@@ -311,18 +372,24 @@ export class HeroPhysicsController {
       this.playAnim('Run', 0.14);
       const act = this.actions.Run;
       if (act) {
-        act.setEffectiveTimeScale(THREE.MathUtils.clamp(horizSpeed / this.runSpeed, 0.75, 1.30));
-        this._checkFootsteps(act, this.meta.run_footstep_t || [0.18, 0.68], horizSpeed, true);
+        act.setEffectiveTimeScale(THREE.MathUtils.clamp(horizSpeed / this.runSpeed, 0.75, 1.3));
+        const phases = this.meta.run_footstep_t ?? [0.18, 0.68];
+        this._checkFootsteps(act, phases, horizSpeed, true);
       }
     } else if (horizSpeed > 0.25) {
       this.playAnim('Walk', 0.16);
       const act = this.actions.Walk;
       if (act) {
         act.setEffectiveTimeScale(THREE.MathUtils.clamp(horizSpeed / this.walkSpeed, 0.55, 1.35));
-        this._checkFootsteps(act, this.meta.walk_footstep_t || [0.22, 0.72], horizSpeed, false);
+        const phases = this.meta.walk_footstep_t ?? [0.22, 0.72];
+        this._checkFootsteps(act, phases, horizSpeed, false);
       }
+    } else if (this.equippedTool === 'spray' && this.actions.SprayPaint) {
+      this.playAnim('SprayPaint', 0.18);
+    } else if (this.equippedTool === 'breaker' && this.actions.BreakerHold) {
+      this.playAnim('BreakerHold', 0.18);
     } else {
-      this.playAnim(this.equippedTool === 'hammer' ? 'HammerIdle' : 'Idle', 0.20);
+      this.playAnim(this.equippedTool === 'hammer' ? 'HammerIdle' : 'Idle', 0.2);
     }
   }
 
@@ -344,16 +411,16 @@ export class HeroPhysicsController {
   _updateHammerSwing(dt, hitTargets) {
     this.swing.elapsed += dt;
     const t = this.swing.elapsed / Math.max(0.01, this.swing.duration);
+    const num = (k, d) => (typeof this.meta[k] === 'number' ? this.meta[k] : d);
 
     const activeStart = this.swing.heavy
-      ? (this.meta.hammer_heavy_active_start_t ?? 0.36)
-      : (this.meta.hammer_swing_active_start_t ?? 0.38);
+      ? num('hammer_heavy_active_start_t', 0.36)
+      : num('hammer_swing_active_start_t', 0.38);
     const activeEnd = this.swing.heavy
-      ? (this.meta.hammer_heavy_active_end_t ?? 0.68)
-      : (this.meta.hammer_swing_active_end_t ?? 0.68);
+      ? num('hammer_heavy_active_end_t', 0.68)
+      : num('hammer_swing_active_end_t', 0.68);
 
-    // Track exact world-space steel hammer head position along Weapon_Socket +Y axis
-    const ws = this.sockets.weapon || this.sockets.handR;
+    const ws = this.sockets.weapon ?? this.sockets.handR;
     if (ws && t >= activeStart && t <= activeEnd && !this.swing.hitConsumed) {
       this.root.updateMatrixWorld(true);
       const pommelPos = ws.getWorldPosition(_v1);
@@ -366,18 +433,26 @@ export class HeroPhysicsController {
         const headSpeedMps = Math.max(12.0, sweepDist / Math.max(dt, 0.004));
 
         if (sweepDist > 0.008) {
-          const ray = new THREE.Raycaster(this.swing.prevHeadPos, sweepVec.clone().normalize(), 0, sweepDist + 0.42);
+          const ray = new THREE.Raycaster(
+            this.swing.prevHeadPos,
+            sweepVec.clone().normalize(),
+            0,
+            sweepDist + 0.52
+          );
           const hits = ray.intersectObjects(hitTargets, true);
           if (hits.length > 0) {
-            this._resolveConcreteImpact(hits[0], headSpeedMps);
+            this._resolveConcreteImpact(
+              hits[0].point.clone(),
+              hits[0].face ? hits[0].face.normal.clone() : null,
+              hits[0].object,
+              headSpeedMps
+            );
           } else {
-            // Close-range sphere overlap fallback (0.42m radius) so glancing wall strikes never whiff
-            const headSphere = new THREE.Sphere(headPos, 0.42);
-            const tmpBox = new THREE.Box3();
+            _tmpSphere.set(headPos, 0.52);
             for (const target of hitTargets) {
-              tmpBox.setFromObject(target);
-              if (tmpBox.intersectsSphere(headSphere)) {
-                this._resolveConcreteImpact({ point: headPos.clone(), object: target, face: null }, headSpeedMps);
+              _tmpBox.setFromObject(target);
+              if (_tmpBox.intersectsSphere(_tmpSphere)) {
+                this._resolveConcreteImpact(headPos.clone(), null, target, headSpeedMps);
                 break;
               }
             }
@@ -394,36 +469,39 @@ export class HeroPhysicsController {
     }
   }
 
-  _resolveConcreteImpact(hit, headSpeedMps) {
+  _resolveConcreteImpact(point, faceNormal, mesh, headSpeedMps) {
     this.swing.hitConsumed = true;
     const clampedSpeed = THREE.MathUtils.clamp(headSpeedMps, 10.0, 30.0);
     const impulseNs = this.swing.hammerHeadMassKg * clampedSpeed * (this.swing.heavy ? 1.45 : 1.0);
 
+    const num = (k, d) => (typeof this.meta[k] === 'number' ? this.meta[k] : d);
     const hitStopMs = this.swing.heavy
-      ? (this.meta.hammer_heavy_hitstop_ms ?? 90)
-      : (this.meta.hammer_swing_hitstop_ms ?? 65);
+      ? num('hammer_heavy_hitstop_ms', 90)
+      : num('hammer_swing_hitstop_ms', 65);
     this.hitStopTimer = hitStopMs / 1000.0;
 
-    this.shakeIntensity = Math.min(1.0, this.shakeIntensity + (this.swing.heavy ? 0.60 : 0.38));
+    this.shakeIntensity = Math.min(1.0, this.shakeIntensity + (this.swing.heavy ? 0.6 : 0.38));
 
-    const backDir = _v1.set(-Math.sin(this.facingYaw), 0, -Math.cos(this.facingYaw));
-    this.recoilVel.addScaledVector(backDir, this.swing.heavy ? 1.45 : 0.90);
+    const backDir = _v1.set(-Math.sin(this.facingYaw), 0, -Math.cos(this.facingYaw)).clone();
+    this.recoilVel.addScaledVector(backDir, this.swing.heavy ? 1.45 : 0.9);
 
+    const normal = faceNormal ?? backDir.clone();
     if (this.demolitionSystem && typeof this.demolitionSystem.applyImpact === 'function') {
       this.demolitionSystem.applyImpact({
         tool: 'hammer',
-        point: hit.point,
-        normal: hit.face ? hit.face.normal.clone() : backDir.clone(),
+        point,
+        normal,
         force: impulseNs,
         heavy: this.swing.heavy,
-        mesh: hit.object,
+        radius: this.swing.heavy ? 0.78 : 0.60,
+        mesh,
       });
     }
 
     if (this.onHammerImpact) {
       this.onHammerImpact({
-        point: hit.point.clone(),
-        normal: hit.face ? hit.face.normal.clone() : backDir.clone(),
+        point: point.clone(),
+        normal,
         impulse: impulseNs,
         speedMps: clampedSpeed,
         heavy: this.swing.heavy,
