@@ -29,6 +29,7 @@ export interface HeroInput {
   jump?: boolean;
   cameraYaw?: number;
   aimPitch?: number;
+  isDrilling?: boolean;
 }
 
 export interface HeroImpactEvent {
@@ -111,6 +112,7 @@ export class HeroPhysicsController {
   private readonly onFootstep: ((ev: HeroFootstepEvent) => void) | null;
   private readonly onHammerImpact: ((ev: HeroImpactEvent) => void) | null;
   private _prevStepPhase = 0;
+  private _isDrilling = false;
 
   private readonly weaponHolders: { hammer: THREE.Object3D | null; breaker: THREE.Object3D | null } = {
     hammer: null,
@@ -277,8 +279,9 @@ export class HeroPhysicsController {
 
   setTool(toolName: 'none' | 'hammer' | 'breaker' | 'spray'): void {
     this.equippedTool = toolName;
+    this._isDrilling = false;
     if (!this.swing.active) {
-      this._updateLocomotionAnim(0, false);
+      this._updateLocomotionAnim(0, false, false);
     }
   }
 
@@ -330,6 +333,7 @@ export class HeroPhysicsController {
     if (this.currentAnim === name || !this.actions[name]) return;
     const next = this.actions[name];
     const prev = this.currentAnim ? this.actions[this.currentAnim] : null;
+    next.paused = false;
     next.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
     if (prev) prev.crossFadeTo(next, fadeSec, false);
     this.currentAnim = name;
@@ -420,10 +424,11 @@ export class HeroPhysicsController {
     this.leanPitch = THREE.MathUtils.lerp(this.leanPitch, targetLeanPitch, 8 * safeDt);
     this.root.rotation.set(this.leanPitch, this.facingYaw, this.leanRoll, 'YXZ');
 
+    this._isDrilling = Boolean(input.isDrilling) && this.equippedTool === 'breaker';
     if (this.swing.active) {
       this._updateHammerSwing(safeDt, hitTargets);
     } else {
-      this._updateLocomotionAnim(horizSpeed, isSprinting);
+      this._updateLocomotionAnim(horizSpeed, isSprinting, this._isDrilling);
     }
 
     this.mixer.update(safeDt);
@@ -437,7 +442,7 @@ export class HeroPhysicsController {
     this._updateCameraShake(safeDt);
   }
 
-  private _updateLocomotionAnim(horizSpeed: number, isSprinting: boolean): void {
+  private _updateLocomotionAnim(horizSpeed: number, isSprinting: boolean, isDrilling = false): void {
     if (horizSpeed > 3.2 || (isSprinting && horizSpeed > 1.8)) {
       this.playAnim('Run', 0.14);
       const act = this.actions.Run;
@@ -457,7 +462,17 @@ export class HeroPhysicsController {
     } else if (this.equippedTool === 'spray' && this.actions.SprayPaint) {
       this.playAnim('SprayPaint', 0.18);
     } else if (this.equippedTool === 'breaker' && this.actions.BreakerHold) {
-      this.playAnim('BreakerHold', 0.18);
+      this.playAnim('BreakerHold', 0.14);
+      const act = this.actions.BreakerHold;
+      if (isDrilling) {
+        act.paused = false;
+        act.setEffectiveTimeScale(1.0);
+      } else {
+        // Hold breaker completely still when idle (zero running animation / vibration)
+        act.setEffectiveTimeScale(0.0);
+        act.time = 0.0;
+        act.paused = true;
+      }
     } else {
       this.playAnim(this.equippedTool === 'hammer' ? 'HammerIdle' : 'Idle', 0.2);
     }

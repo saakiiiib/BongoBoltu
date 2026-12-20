@@ -718,6 +718,13 @@ async function boot(): Promise<void> {
   }
 
   function setTool(next: PlayerTool): void {
+    // Always release held primary action/drag when switching tools so breaker/spray cannot stick on
+    isPointerDown = false;
+    isTouchActionDown = false;
+    isDragging = false;
+    drillCooldown = 0;
+    if (weaponBreakerInner) weaponBreakerInner.position.set(0, 0, 0);
+    fallbackStudent.setDrilling(false);
     tool = next;
     fallbackStudent.setTool(tool);
     syncHeroToolMeshes();
@@ -1036,6 +1043,20 @@ async function boot(): Promise<void> {
     isTouchActionDown = false;
     isDragging = false;
   });
+  document.addEventListener('pointerlockchange', () => {
+    if (document.pointerLockElement !== renderer.domElement) {
+      isPointerDown = false;
+      isTouchActionDown = false;
+      isDragging = false;
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      isPointerDown = false;
+      isTouchActionDown = false;
+      isDragging = false;
+    }
+  });
   window.addEventListener('mousemove', (e) => {
     if (!gateDismissed) return;
     if (document.pointerLockElement === renderer.domElement) {
@@ -1288,6 +1309,20 @@ async function boot(): Promise<void> {
           fallbackStudentVisible: fallbackStudent.group.visible,
           heroActive: Boolean(heroController),
           heroVisible: Boolean(heroController?.root.visible),
+          heroAnim: heroController?.currentAnim ?? null,
+          breakerState: {
+            active: tool === 'breaker' && (isPointerDown || isTouchActionDown) && physics.getHeldBlockIdx() === null,
+            paused: heroController?.actions.BreakerHold?.paused ?? null,
+            time: heroController?.actions.BreakerHold ? +heroController.actions.BreakerHold.time.toFixed(4) : null,
+            timeScale: heroController?.actions.BreakerHold ? +heroController.actions.BreakerHold.getEffectiveTimeScale().toFixed(2) : null,
+            innerPos: weaponBreakerInner
+              ? [
+                  +weaponBreakerInner.position.x.toFixed(4),
+                  +weaponBreakerInner.position.y.toFixed(4),
+                  +weaponBreakerInner.position.z.toFixed(4),
+                ]
+              : null,
+          },
           weaponHammerAttached: Boolean(weaponHammer),
           weaponBreakerAttached: Boolean(weaponBreaker),
           weaponSprayAttached: Boolean(weaponSpray),
@@ -1478,6 +1513,7 @@ async function boot(): Promise<void> {
             jump: jumpQueued,
             cameraYaw: player.yaw,
             aimPitch: player.pitch,
+            isDrilling,
           },
           muralHitTargets
         );
