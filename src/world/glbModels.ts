@@ -325,6 +325,43 @@ export async function loadToolGltf(kind: 'hammer' | 'spray' | 'breaker'): Promis
   return loadGlbSafe(`assets/models/${file}`);
 }
 
+export async function loadMuralFracturedGltf(): Promise<GLTF | null> {
+  return loadGlbSafe('assets/models/mural-fractured.glb');
+}
+
+export async function loadRubbleSubChunksGltf(): Promise<GLTF | null> {
+  return loadGlbSafe('assets/models/rubble-subchunks.glb');
+}
+
+export async function loadJsonSafe<T>(url: string): Promise<T | null> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) {
+      console.warn(`[JSON] Failed to load ${url} (HTTP ${res.status}); keeping fallback.`);
+      return null;
+    }
+    return (await res.json()) as T;
+  } catch (err) {
+    console.warn(`[JSON] Failed to load ${url}; keeping fallback.`, err);
+    return null;
+  }
+}
+
+export async function loadTextureSafe(url: string): Promise<THREE.Texture | null> {
+  const texLoader = new THREE.TextureLoader();
+  return new Promise((resolve) => {
+    texLoader.load(
+      url,
+      (tex) => resolve(tex),
+      undefined,
+      (err) => {
+        console.warn(`[TEX] Failed to load ${url}; keeping fallback.`, err);
+        resolve(null);
+      }
+    );
+  });
+}
+
 export async function loadExcavatorGlb(): Promise<WorldGlbPlacement | null> {
   const gltf = await loadGlbSafe('assets/models/beco-excavator.glb');
   if (!gltf) return null;

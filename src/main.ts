@@ -7,7 +7,12 @@ import { LOW_STEPS_GROUPS, RapierPhysicsWorld, WORLD_GROUPS } from './physics/ra
 import { HeroPhysicsController } from './physics/heroPhysicsController';
 import { BecoPhysicsController } from './physics/becoPhysicsController';
 import { buildCampusBackdrop } from './world/campusBackdrop';
-import { MuralDestructionGrid } from './mural/muralGrid';
+import { MuralDestructionGrid, type ShatterResult } from './mural/muralGrid';
+import {
+  VoronoiMuralSystem,
+  type MuralShardsManifest,
+  type MuralSystem,
+} from './mural/voronoiMural';
 import { DebrisAndDustPool } from './effects/debrisAndDust';
 import { GroundSprayLayer } from './effects/groundSpray';
 import { SoundEngine } from './audio/soundEngine';
@@ -16,10 +21,14 @@ import {
   WORLD_PLACEMENTS,
   loadDianaChattarGlb,
   loadExcavatorGltf,
+  loadJsonSafe,
   loadMainGateGlb,
   loadMainGateSurroundingsGlb,
+  loadMuralFracturedGltf,
   loadMuralStructureGlb,
+  loadRubbleSubChunksGltf,
   loadStudentHeroGltf,
+  loadTextureSafe,
   loadToolGltf,
   type WorldGlbPlacement,
 } from './world/glbModels';
@@ -252,9 +261,15 @@ async function boot(): Promise<void> {
   const physics = new RapierPhysicsWorld();
   await physics.init(walkablePoly, backdrop.muralMonument?.colliders || []);
 
-  const mural = new MuralDestructionGrid(scene, physics);
+  const fallbackMural = new MuralDestructionGrid(scene, physics);
   // Pre-anchor portrait base while grid is empty so late mural-structure.glb never calls reset()
-  mural.setPortraitBaseY(WORLD_PLACEMENTS.muralStructure.portraitBaseY);
+  fallbackMural.setPortraitBaseY(WORLD_PLACEMENTS.muralStructure.portraitBaseY);
+  let mural: MuralSystem = fallbackMural;
+  let voronoiMural: VoronoiMuralSystem | null = null;
+  let pendingSubChunksGltf: Awaited<ReturnType<typeof loadRubbleSubChunksGltf>> = null;
+  const demolitionProxy = {
+    applyImpact: (impact: Parameters<MuralSystem['applyImpact']>[0]) => mural.applyImpact(impact),
+  };
   const groundSpray = new GroundSprayLayer(scene, 480);
   const vfx = new DebrisAndDustPool(scene, 110, 180, (wx, wz) =>
     muralGlbLoaded || backdrop.muralMonument?.group?.visible ? getGroundHeightAt(wx, wz) : 0
@@ -330,7 +345,10 @@ async function boot(): Promise<void> {
   }
 
   // Unified impact FX hook driven natively by HeroPhysicsController & BecoPhysicsController!
-  mural.setImpactListener((res, impact) => {
+  const handleMuralImpact = (
+    res: ShatterResult,
+    impact: Parameters<MuralSystem['applyImpact']>[0]
+  ) => {
     const totalLost = res.broken + res.collapsed;
     if (impact.tool === 'excavator') {
       vfx.spawnShatterBurst(impact.point, muralOutNormal, totalLost > 0 ? 2.4 : 1.1);
@@ -357,7 +375,8 @@ async function boot(): Promise<void> {
       }
     }
     if (totalLost > 0) updateUI();
-  });
+  };
+  mural.setImpactListener(handleMuralImpact);
 
   // Track active tool & spray state
   let tool: PlayerTool = 'hammer';
@@ -385,11 +404,14 @@ async function boot(): Promise<void> {
     heroController?.setTool(tool === 'hands' ? 'none' : tool);
   }
 
-  // Loading gate tracking (7 critical assets; spray & breaker stream in the background)
+  // Loading gate tracking (10 critical assets; spray, breaker & rubble-subchunks stream in background)
   const GATE_ASSETS = [
     'student-hero',
     'sledgehammer',
     'mural-structure',
+    'mural-fractured',
+    'mural-shards',
+    'mural-seam-cracks',
     'beco-excavator',
     'main-gate',
     'main-gate-surroundings',
@@ -540,6 +562,56 @@ async function boot(): Promise<void> {
     })
     .finally(() => settleGate('mural-structure'));
 
+  // 1b) v2 Voronoi mural asset pack (falls back automatically to 32x48 grid if any fails)
+  const muralFracturedPromise = loadMuralFracturedGltf()
+    .catch(() => null)
+    .finally(() => settleGate('mural-fractured'));
+  const muralShardsPromise = loadJsonSafe<MuralShardsManifest>('assets/models/mural-shards.json')
+    .catch(() => null)
+    .finally(() => settleGate('mural-shards'));
+  const muralSeamPromise = loadTextureSafe('assets/models/mural-seam-cracks.png')
+    .catch(() => null)
+    .finally(() => settleGate('mural-seam-cracks'));
+  // Load rubble-subchunks.glb alongside in background (non-blocking)
+  void loadRubbleSubChunksGltf()
+    .catch(() => null)
+    .then((subGltf) => {
+      if (!subGltf) return;
+      pendingSubChunksGltf = subGltf;
+      if (voronoiMural) voronoiMural.loadSubChunkProtos(subGltf);
+    });
+
+  void Promise.all([muralFracturedPromise, muralShardsPromise, muralSeamPromise]).then(
+    ([muralGltf, shardsManifest, seamTex]) => {
+      if (!muralGltf || !shardsManifest || !seamTex) {
+        console.warn('[VoronoiMural] Pack incomplete; staying on 32x48 fallback grid.');
+        return;
+      }
+      // Do not wipe in-progress fallback destruction if assets arrived long after gate timeout
+      if (fallbackMural.intactCount < fallbackMural.total || physics.dynamicChunks.size > 0) {
+        console.warn('[VoronoiMural] Arrived after destruction began; keeping active 32x48 grid.');
+        return;
+      }
+      const targetBaseY = muralGlbLoaded
+        ? WORLD_PLACEMENTS.muralStructure.portraitBaseY
+        : fallbackMural.hitPlane.position.y - MURAL.portraitH * 0.5;
+      voronoiMural = new VoronoiMuralSystem(
+        scene,
+        physics,
+        muralGltf,
+        shardsManifest,
+        seamTex,
+        pendingSubChunksGltf,
+        targetBaseY
+      );
+      voronoiMural.setImpactListener(handleMuralImpact);
+      fallbackMural.mesh.visible = false;
+      fallbackMural.hitPlane.visible = false;
+      mural = voronoiMural;
+      updateUI();
+    }
+  );
+
   // 2) Playable Excavator with BecoPhysicsController v2 (high-reach + anti-tip kinematic chassis)
   const excavatorPromise = loadExcavatorGltf()
     .catch(() => null)
@@ -553,7 +625,7 @@ async function boot(): Promise<void> {
         world: physics.world,
         startPos: new THREE.Vector3(p.x, p.y, p.z),
         startYaw: p.yaw,
-        demolitionSystem: mural,
+        demolitionSystem: demolitionProxy,
         onBucketImpact: () => {
           cameraShake = Math.min(0.32, cameraShake + 0.14);
         },
@@ -586,7 +658,7 @@ async function boot(): Promise<void> {
         world: physics.world,
         startPos: new THREE.Vector3(player.x, player.y, player.z),
         startYaw: player.yaw + Math.PI, // GLB faces +Z; camera forward is yaw+PI
-        demolitionSystem: mural,
+        demolitionSystem: demolitionProxy,
         onHammerImpact: () => {
           cameraShake = Math.min(0.26, cameraShake + 0.10);
         },
@@ -1287,9 +1359,8 @@ async function boot(): Promise<void> {
         const pt = new THREE.Vector3();
         for (let r = 0; r < MURAL.rows && startIntact - mural.intactCount < targetCount; r += 2) {
           for (let c = 0; c < MURAL.cols && startIntact - mural.intactCount < targetCount; c += 2) {
-            if (!mural.intact[r * MURAL.cols + c]) continue;
-            const lx = -MURAL.portraitW * 0.5 + (c + 0.5) * mural.blkW;
-            const py = baseY + (r + 0.5) * mural.blkH;
+            const lx = -MURAL.portraitW * 0.5 + (c + 0.5) * (MURAL.portraitW / MURAL.cols);
+            const py = baseY + (r + 0.5) * (MURAL.portraitH / MURAL.rows);
             pt.set(MURAL.frontX, py, MURAL.frontZ).addScaledVector(right, lx);
             const res = mural.shatterAt(pt, 0.72, 1.45, 260);
             broken += res.broken;
@@ -1298,6 +1369,39 @@ async function boot(): Promise<void> {
         }
         updateUI();
         return { broken, collapsed, intact: mural.intactCount, chunks: physics.getChunkStats() };
+      },
+      impactAt: (
+        x: number,
+        y: number,
+        z: number,
+        toolKind: 'hammer' | 'breaker' | 'excavator' = 'excavator',
+        radius?: number,
+        heavy = false
+      ) => {
+        const res = mural.applyImpact({
+          tool: toolKind,
+          point: new THREE.Vector3(x, y, z),
+          normal: muralOutNormal.clone(),
+          force: toolKind === 'excavator' ? 400 : heavy ? 140 : 95,
+          heavy,
+          radius,
+        });
+        updateUI();
+        return { ...res, intact: mural.intactCount, bodies: physics.getBodyStats() };
+      },
+      pickAndThrowFrozen: () => {
+        let frozenId: number | null = null;
+        for (const [id, rec] of physics.dynamicChunks.entries()) {
+          if (!rec.body.isDynamic()) {
+            frozenId = id;
+            break;
+          }
+        }
+        if (frozenId === null) return { ok: false, reason: 'no_frozen_body' };
+        const grabbed = physics.grabChunk(frozenId);
+        if (!grabbed) return { ok: false, reason: 'grab_failed' };
+        physics.releaseChunk(frozenId, { x: 10, y: 6, z: 0 });
+        return { ok: true, id: frozenId, bodies: physics.getBodyStats() };
       },
       getFreezeLog: () => physics.freezeLog.map((e) => ({ ...e })),
       spray: () => trySprayAtCrosshair(),
@@ -1348,8 +1452,13 @@ async function boot(): Promise<void> {
             spray: weaponSpray?.parent?.name ?? null,
           },
           intact: mural.intactCount,
+          muralTotal: mural.total,
+          muralMode: mural.mode,
+          drawCalls: renderer.info.render.calls,
           liveHitTargets: mural.getHitTargets().length,
           chunks: physics.getChunkStats(),
+          bodies: physics.getBodyStats(),
+          voronoi: voronoiMural?.getDebugInfo() ?? null,
           freezeLog: physics.freezeLog.slice(-64),
           player: { ...player },
           heroRotDeg: heroController ? +THREE.MathUtils.radToDeg(heroController.root.rotation.x).toFixed(2) : 0,
@@ -1668,13 +1777,25 @@ async function boot(): Promise<void> {
     );
     skyDome.position.set(player.x, 0, player.z);
 
-    // Step Rapier physics & impact-scaled audio/dust
+    // Step Rapier physics, compound splits, secondary fractures & mass*speed-scaled audio/dust
     const impacts = physics.step(dt);
     for (const ev of impacts) {
-      if (ev.magnitude > 85) {
-        audio.playRubbleImpact(ev.magnitude);
+      const reaction = voronoiMural?.handlePhysicsImpact(ev) ?? null;
+      const energy = Math.max(ev.magnitude, ev.massKg * ev.speed * 1.8);
+      if (reaction?.action === 'split') {
+        audio.playConcreteBreak(reaction.count + 2);
+        audio.playRubbleImpact(Math.max(420, ev.massKg * ev.speed * 1.4));
+        vfx.spawnShatterBurst(reaction.pos, worldUp, Math.min(2.0, 0.85 + reaction.count * 0.14));
+        cameraShake = Math.min(0.22, cameraShake + 0.06);
+      } else if (reaction?.action === 'fracture') {
+        audio.playConcreteBreak(reaction.count + 1);
+        audio.playRubbleImpact(Math.max(360, ev.massKg * ev.speed * 1.6));
+        vfx.spawnShatterBurst(reaction.pos, worldUp, Math.min(1.5, 0.6 + reaction.count * 0.18));
+        vfx.spawnGroundPuff(reaction.pos, Math.min(1.15, energy / 420));
+      } else if (energy > 85) {
+        audio.playRubbleImpact(energy);
         tmpVec.set(ev.pos.x, ev.pos.y, ev.pos.z);
-        vfx.spawnGroundPuff(tmpVec, Math.min(1.0, ev.magnitude / 620));
+        vfx.spawnGroundPuff(tmpVec, Math.min(1.15, energy / 560));
       }
     }
 
