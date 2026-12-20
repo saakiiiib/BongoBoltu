@@ -36,6 +36,21 @@
       padding: 4px 10px; border-radius: 99px; border: 1px solid rgba(251,191,36,0.5);
       pointer-events: none; z-index: 25; display: none; white-space: nowrap;
     }
+    #ui-toast {
+      position: fixed; top: calc(max(10px, env(safe-area-inset-top)) + 86px); left: 50%;
+      transform: translateX(-50%);
+      background: rgba(127,29,29,0.92); color: #fef2f2; font-size: 12px; font-weight: 700;
+      padding: 6px 14px; border-radius: 99px; border: 1px solid rgba(252,165,165,0.65);
+      pointer-events: none; z-index: 35; opacity: 0; transition: opacity 150ms ease-out;
+      white-space: nowrap; box-shadow: 0 4px 14px rgba(0,0,0,0.45);
+    }
+    #ui-toast.visible { opacity: 1; }
+    #ui-objective {
+      position: fixed; top: max(10px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right));
+      background: rgba(15,23,42,0.78); color: #fde68a; font-size: 11px; font-weight: 700;
+      padding: 5px 11px; border-radius: 99px; border: 1px solid rgba(251,191,36,0.42);
+      pointer-events: none; z-index: 22; backdrop-filter: blur(6px); white-space: nowrap;
+    }
     #crosshair {
       position: fixed; top: 50%; left: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px;
       border: 2px solid rgba(251,191,36,0.95); border-radius: 50%; pointer-events: none;
@@ -104,6 +119,7 @@
     #btn-grab { width: 46px; height: 46px; background: rgba(30,41,59,0.88); }
     #btn-jump { width: 48px; height: 48px; font-size: 10px; background: rgba(22,101,52,0.85); border-color: rgba(134,239,172,0.6); }
     #btn-excav { width: 46px; height: 46px; font-size: 9.5px; background: rgba(180,83,9,0.88); border-color: rgba(253,224,71,0.7); display: none; }
+    #btn-take { width: 52px; height: 46px; font-size: 10px; background: rgba(3,105,161,0.92); border-color: rgba(125,211,252,0.85); display: none; }
     #btn-color { width: 38px; height: 38px; }
     #btn-color-dot { width: 17px; height: 17px; border-radius: 50%; background: #dc2626; border: 2px solid #fff; pointer-events: none; }
     #btn-cap { width: 38px; height: 38px; font-size: 9.5px; }
@@ -125,6 +141,7 @@
       padding: 6px 9px; font-size: 11px; font-weight: 700; white-space: nowrap; flex-shrink: 0;
     }
     .tool-pill.active { background: #f59e0b; color: #0f172a; border-color: #fde047; }
+    .tool-pill.locked { opacity: 0.45; border-style: dashed; color: #94a3b8; }
 
     /* Show touch UI whenever body has .touch-mode OR on touch/narrow/portrait viewports */
     body.touch-mode #controls { display: none; }
@@ -157,6 +174,8 @@
       #btn-color, #btn-cap { width: 36px; height: 36px; }
       #touch-tools { gap: 3px; padding: 4px 5px; }
       .tool-pill { padding: 5px 7px; font-size: 9.5px; }
+      #ui-objective { top: auto; bottom: max(172px, calc(env(safe-area-inset-bottom) + 162px)); right: 50%; transform: translateX(50%); font-size: 10px; }
+      #ui-toast { top: calc(max(8px, env(safe-area-inset-top)) + 66px); font-size: 11px; }
     }
   </style>
 </head>
@@ -173,7 +192,7 @@
     <div class="stats">
       <span><b id="ui-integrity">100%</b></span>
       <span>Blk: <b id="ui-blocks">1536</b></span>
-      <span><b id="ui-tool">Hammer (1)</b></span>
+      <span><b id="ui-tool">Hands (3)</b></span>
       <span><b id="ui-dist">43.1 m</b></span>
       <span id="spray-chip"><span id="spray-dot"></span><span id="ui-color">Red</span>·<span id="ui-cap">Std</span></span>
       <span id="ui-audio" style="color:#86efac;">SFX</span>
@@ -181,13 +200,16 @@
     </div>
   </div>
   <div id="crosshair"></div>
+  <div id="ui-objective">Collect tools at the table near the mural</div>
+  <div id="ui-toast" role="alert" aria-live="polite"></div>
   <div id="ui-prompt"></div>
-  <div id="controls">WASD Move · Space Jump · Shift Sprint · Mouse Look · Click Action (Hold Spray/Drill) · F Grab · E Excavator/Color · C Color · Q Cap · 1-4 Tools · R Reset · M Mute</div>
+  <div id="controls">WASD Move · Space Jump · Shift Sprint · Mouse Look · Click Action (Hold Spray/Drill) · F Grab · E Take/Excavator/Color · C Color · Q Cap · 1-4 Tools · R Reset · M Mute</div>
 
   <div id="touch-ui">
     <div id="joy-zone"><div id="joy-knob"></div></div>
     <div id="touch-actions">
       <div class="t-row">
+        <button id="btn-take" class="t-btn" type="button">TAKE</button>
         <button id="btn-excav" class="t-btn" type="button">EXC</button>
         <button id="btn-cap" class="t-btn" type="button">Std</button>
         <button id="btn-color" class="t-btn" type="button" aria-label="Spray color"><span id="btn-color-dot"></span></button>
@@ -195,14 +217,14 @@
       <div class="t-row">
         <button id="btn-jump" class="t-btn" type="button">JUMP</button>
         <button id="btn-grab" class="t-btn" type="button">F</button>
-        <button id="btn-action" class="t-btn" type="button">SWING</button>
+        <button id="btn-action" class="t-btn" type="button">GRAB</button>
       </div>
     </div>
     <div id="touch-tools">
-      <button class="tool-pill active" data-tool="hammer" type="button">1 Hmr</button>
-      <button class="tool-pill" data-tool="spray" type="button">2 Spr</button>
-      <button class="tool-pill" data-tool="hands" type="button">3 Hnd</button>
-      <button class="tool-pill" data-tool="breaker" type="button">4 Brk</button>
+      <button class="tool-pill locked" data-tool="hammer" type="button">1 Hmr</button>
+      <button class="tool-pill locked" data-tool="spray" type="button">2 Spr</button>
+      <button class="tool-pill active" data-tool="hands" type="button">3 Hnd</button>
+      <button class="tool-pill locked" data-tool="breaker" type="button">4 Brk</button>
       <button id="btn-reset" class="tool-pill" type="button">R</button>
       <button id="btn-mute" class="tool-pill" type="button">M</button>
     </div>

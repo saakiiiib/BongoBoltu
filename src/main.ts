@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { EXCAV_PITCH_MAX, EXCAV_PITCH_MIN, MAIN_GATE, MURAL } from './config';
+import { EXCAV_PITCH_MAX, EXCAV_PITCH_MIN, MAIN_GATE, MURAL, TOOL_TABLE } from './config';
 import { LOW_STEPS_GROUPS, RapierPhysicsWorld, WORLD_GROUPS } from './physics/rapierWorld';
 import { HeroPhysicsController } from './physics/heroPhysicsController';
 import { BecoPhysicsController } from './physics/becoPhysicsController';
@@ -32,6 +32,7 @@ import {
   loadToolGltf,
   type WorldGlbPlacement,
 } from './world/glbModels';
+import { createToolTable, type ToolKind, type ToolTable } from './world/toolTable';
 
 interface SimpleCircleObstacle {
   x: number;
@@ -326,12 +327,15 @@ async function boot(): Promise<void> {
   const uiCap = document.getElementById('ui-cap')!;
   const uiAudio = document.getElementById('ui-audio')!;
   const uiPrompt = document.getElementById('ui-prompt')!;
+  const uiToast = document.getElementById('ui-toast');
+  const uiObjective = document.getElementById('ui-objective');
   const uiModels = document.getElementById('ui-models')!;
   const loadingOverlay = document.getElementById('loading-overlay');
   const loadingStatus = document.getElementById('loading-status');
   const loadingBarFill = document.getElementById('loading-bar-fill') as HTMLElement | null;
   const btnAction = document.getElementById('btn-action') as HTMLButtonElement | null;
   const btnExcav = document.getElementById('btn-excav') as HTMLButtonElement | null;
+  const btnTake = document.getElementById('btn-take') as HTMLButtonElement | null;
   const btnColorDot = document.getElementById('btn-color-dot') as HTMLElement | null;
   const btnCap = document.getElementById('btn-cap') as HTMLButtonElement | null;
   const btnMute = document.getElementById('btn-mute') as HTMLButtonElement | null;
@@ -378,8 +382,45 @@ async function boot(): Promise<void> {
   };
   mural.setImpactListener(handleMuralImpact);
 
-  // Track active tool & spray state
-  let tool: PlayerTool = 'hammer';
+  // Spawn empty-handed; tools unlock when taken from the tool table near the mural
+  let tool: PlayerTool = 'hands';
+  const unlocked = new Set<PlayerTool>(['hands']);
+  let toolTable: ToolTable | null = null;
+  let tableFocus: ToolKind | null = null;
+  let playerNearTable = false;
+  let hasPickedUpTool = false;
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function showToast(msg: string, ms = 2200): void {
+    if (!uiToast) return;
+    uiToast.textContent = msg;
+    uiToast.classList.add('visible');
+    if (toastTimer !== null) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      uiToast.classList.remove('visible');
+      toastTimer = null;
+    }, ms);
+  }
+
+  function syncToolPillLocks(): void {
+    for (const pill of toolPills) {
+      const t = pill.dataset.tool as PlayerTool;
+      pill.classList.toggle('locked', !unlocked.has(t));
+      pill.classList.toggle('active', t === tool);
+    }
+  }
+
+  function unlockAll(): void {
+    unlocked.add('hammer');
+    unlocked.add('spray');
+    unlocked.add('breaker');
+    hasPickedUpTool = true;
+    if (uiObjective) uiObjective.style.display = 'none';
+    syncToolPillLocks();
+  }
+
+  fallbackStudent.setTool(tool);
+  syncToolPillLocks();
   const palette = [
     { hex: '#dc2626', name: 'Red' },
     { hex: '#111827', name: 'Black' },
@@ -636,14 +677,32 @@ async function boot(): Promise<void> {
     })
     .finally(() => settleGate('beco-excavator'));
 
-  // 3) Student Hero GLB + returned & tracked sledgehammer promise (spray/breaker load in background)
-  const heroAndHammerPromise = loadStudentHeroGltf()
+  // 3) Tool Table (non-gated) + Student Hero GLB + top-level Tool GLB loading
+  const toolTablePromise = createToolTable()
+    .catch(() => null)
+    .then((table) => {
+      if (!table) {
+        console.warn('[ToolTable] Unavailable; unlocking all tools to prevent soft-lock.');
+        unlockAll();
+        return null;
+      }
+      toolTable = table;
+      registerWorldGlb(table.placement);
+      return table;
+    });
+
+  let resolveHeroReady!: (ctrl: HeroPhysicsController | null) => void;
+  const heroReadyPromise = new Promise<HeroPhysicsController | null>((resolve) => {
+    resolveHeroReady = resolve;
+  });
+
+  const heroPromise = loadStudentHeroGltf()
     .catch(() => null)
     .then((heroGltf) => {
       if (!heroGltf || !physics.world) {
         fallbackStudent.group.visible = true;
+        resolveHeroReady(null);
         settleGate('student-hero');
-        settleGate('sledgehammer');
         return null;
       }
       heroSettledOk = true;
@@ -664,79 +723,96 @@ async function boot(): Promise<void> {
         },
       });
       markGlbLoaded('student-hero.glb');
-      settleGate('student-hero');
-
-      // Attach sledgehammer.glb directly to Weapon_Socket (returned and tracked in the 7-asset gate)
-      const hammerPromise = loadToolGltf('hammer')
-        .catch(() => null)
-        .then((h) => {
-          if (!h || !heroController) return null;
-          enableToolShadows(h.scene);
-          const holder = new THREE.Group();
-          holder.name = 'tool-hammer-weapon-socket';
-          holder.add(h.scene);
-          weaponHammer = holder;
-          heroController.attachWeaponMesh(holder, 'hammer');
-          syncHeroToolMeshes();
-          markGlbLoaded('sledgehammer.glb');
-          return h;
-        })
-        .finally(() => settleGate('sledgehammer'));
-
-      // Background streaming: spray-can.glb (NOT part of boot gate)
-      void loadToolGltf('spray')
-        .catch(() => null)
-        .then((s) => {
-          if (!s || !heroController) return;
-          enableToolShadows(s.scene);
-          const holder = new THREE.Group();
-          holder.name = 'tool-spray-hand-socket';
-          s.scene.scale.setScalar(1.65);
-          s.scene.position.set(0, 0.04, 0.01);
-          s.scene.rotation.set(Math.PI * 0.5, 0, 0);
-          s.scene.traverse((c) => {
-            if (c instanceof THREE.Mesh && c.material instanceof THREE.MeshStandardMaterial) {
-              if (/FatCap|Orifice|Nozzle/i.test(c.name)) {
-                c.material.color.set(sprayColor);
-                sprayTintMats.push(c.material);
-              }
-            }
-          });
-          holder.add(s.scene);
-          weaponSpray = holder;
-          heroController.attachWeaponMesh(holder, 'spray');
-          syncHeroToolMeshes();
-          markGlbLoaded('spray-can.glb');
-        });
-
-      // Background streaming: concrete-breaker.glb (NOT part of boot gate)
-      void loadToolGltf('breaker')
-        .catch(() => null)
-        .then((b) => {
-          if (!b || !heroController) return;
-          enableToolShadows(b.scene);
-          const holder = new THREE.Group();
-          holder.name = 'tool-breaker-weapon-socket';
-          b.scene.scale.setScalar(1.1);
-          b.scene.rotation.set(Math.PI * 0.52, 0, 0);
-          weaponBreakerInner = b.scene;
-          holder.add(b.scene);
-          weaponBreaker = holder;
-          heroController.attachWeaponMesh(holder, 'breaker');
-          syncHeroToolMeshes();
-          markGlbLoaded('concrete-breaker.glb');
-        });
-
       syncHeroToolMeshes();
-      return hammerPromise;
+      resolveHeroReady(heroController);
+      settleGate('student-hero');
+      return heroGltf;
     });
+
+  // Top-level tool GLB loads: clone unmutated scene onto the tool table, then attach to hero when ready
+  const hammerPromise = loadToolGltf('hammer')
+    .catch(() => null)
+    .then(async (h) => {
+      if (!h) return null;
+      const display = h.scene.clone(true);
+      void toolTablePromise.then((t) => t?.mountTool('hammer', display, 1.0));
+      markGlbLoaded('sledgehammer.glb');
+
+      const ctrl = await heroReadyPromise;
+      if (!ctrl) return h;
+      enableToolShadows(h.scene);
+      const holder = new THREE.Group();
+      holder.name = 'tool-hammer-weapon-socket';
+      holder.add(h.scene);
+      weaponHammer = holder;
+      ctrl.attachWeaponMesh(holder, 'hammer');
+      syncHeroToolMeshes();
+      return h;
+    })
+    .finally(() => settleGate('sledgehammer'));
+
+  // Background streaming: spray-can.glb (NOT part of boot gate)
+  void loadToolGltf('spray')
+    .catch(() => null)
+    .then(async (s) => {
+      if (!s) return;
+      const display = s.scene.clone(true);
+      void toolTablePromise.then((t) => t?.mountTool('spray', display, 1.65));
+      markGlbLoaded('spray-can.glb');
+
+      const ctrl = await heroReadyPromise;
+      if (!ctrl) return;
+      enableToolShadows(s.scene);
+      const holder = new THREE.Group();
+      holder.name = 'tool-spray-hand-socket';
+      s.scene.scale.setScalar(1.65);
+      s.scene.position.set(0, 0.04, 0.01);
+      s.scene.rotation.set(Math.PI * 0.5, 0, 0);
+      s.scene.traverse((c) => {
+        if (c instanceof THREE.Mesh && c.material instanceof THREE.MeshStandardMaterial) {
+          if (/FatCap|Orifice|Nozzle/i.test(c.name)) {
+            c.material.color.set(sprayColor);
+            sprayTintMats.push(c.material);
+          }
+        }
+      });
+      holder.add(s.scene);
+      weaponSpray = holder;
+      ctrl.attachWeaponMesh(holder, 'spray');
+      syncHeroToolMeshes();
+    });
+
+  // Background streaming: concrete-breaker.glb (NOT part of boot gate)
+  void loadToolGltf('breaker')
+    .catch(() => null)
+    .then(async (b) => {
+      if (!b) return;
+      const display = b.scene.clone(true);
+      void toolTablePromise.then((t) => t?.mountTool('breaker', display, 1.1));
+      markGlbLoaded('concrete-breaker.glb');
+
+      const ctrl = await heroReadyPromise;
+      if (!ctrl) return;
+      enableToolShadows(b.scene);
+      const holder = new THREE.Group();
+      holder.name = 'tool-breaker-weapon-socket';
+      b.scene.scale.setScalar(1.1);
+      b.scene.rotation.set(Math.PI * 0.52, 0, 0);
+      weaponBreakerInner = b.scene;
+      holder.add(b.scene);
+      weaponBreaker = holder;
+      ctrl.attachWeaponMesh(holder, 'breaker');
+      syncHeroToolMeshes();
+    });
+
   void Promise.all([
     mainGatePromise,
     surroundingsPromise,
     dianaPromise,
     muralStructPromise,
     excavatorPromise,
-    heroAndHammerPromise,
+    heroPromise,
+    hammerPromise,
   ]);
 
   const keys: Record<string, boolean> = {};
@@ -794,7 +870,72 @@ async function boot(): Promise<void> {
     }
   }
 
+  const TOOL_LABEL: Record<ToolKind, string> = {
+    hammer: 'Sledgehammer',
+    spray: 'Spray Can',
+    breaker: 'Concrete Breaker',
+  };
+
+  function computeTableFocus(): { near: boolean; focus: ToolKind | null } {
+    if (!toolTable || becoController?.active) return { near: false, focus: null };
+    const dx = player.x - toolTable.x;
+    const dz = player.z - toolTable.z;
+    const c = Math.cos(toolTable.yaw);
+    const s = Math.sin(toolTable.yaw);
+    const lx = dx * c - dz * s;
+    const lz = dx * s + dz * c;
+    const hw = TOOL_TABLE.w * 0.5;
+    const hd = TOOL_TABLE.d * 0.5;
+    const clx = Math.max(-hw, Math.min(hw, lx));
+    const clz = Math.max(-hd, Math.min(hd, lz));
+    const dist = Math.hypot(lx - clx, lz - clz);
+    if (dist > TOOL_TABLE.interactRadius) return { near: false, focus: null };
+
+    raycaster.setFromCamera(centerNdc, camera);
+    let bestKind: ToolKind | null = null;
+    let bestDistSq = Infinity;
+    for (const kind of ['hammer', 'breaker', 'spray'] as const) {
+      if (toolTable.isTaken(kind) || !toolTable.hasProp(kind)) continue;
+      toolTable.slotWorldPos(kind, tmpVec);
+      const dSq = raycaster.ray.distanceSqToPoint(tmpVec);
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestKind = kind;
+      }
+    }
+    return { near: true, focus: bestKind };
+  }
+
+  function takeTool(kind: ToolKind): boolean {
+    if (unlocked.has(kind)) return false;
+    unlocked.add(kind);
+    toolTable?.setTaken(kind, true);
+    hasPickedUpTool = true;
+    if (uiObjective) uiObjective.style.display = 'none';
+    syncToolPillLocks();
+    setTool(kind);
+    cameraShake = Math.max(cameraShake, 0.02);
+    audio.playRubbleImpact(120);
+    tableFocus = null;
+    return true;
+  }
+
+  function interact(): void {
+    void audio.unlockAndPreload();
+    if (becoController?.active || isNearExcavator()) {
+      toggleExcavator();
+    } else if (tableFocus !== null) {
+      takeTool(tableFocus);
+    } else {
+      cycleColor();
+    }
+  }
+
   function setTool(next: PlayerTool): void {
+    if (!unlocked.has(next)) {
+      showToast('Take it from the tool table first');
+      return;
+    }
     // Always release held primary action/drag when switching tools so breaker/spray cannot stick on
     isPointerDown = false;
     isTouchActionDown = false;
@@ -811,9 +952,7 @@ async function boot(): Promise<void> {
       if (tool === 'hands') uiTool.textContent = 'Hands (3)';
       if (tool === 'breaker') uiTool.textContent = 'Breaker (4)';
     }
-    for (const pill of toolPills) {
-      pill.classList.toggle('active', pill.dataset.tool === tool);
-    }
+    syncToolPillLocks();
     syncActionLabel();
   }
 
@@ -1097,10 +1236,7 @@ async function boot(): Promise<void> {
     if (e.code === 'Digit2') setTool('spray');
     if (e.code === 'Digit3') setTool('hands');
     if (e.code === 'Digit4') setTool('breaker');
-    if (e.code === 'KeyE') {
-      if (becoController?.active || isNearExcavator()) toggleExcavator();
-      else cycleColor();
-    }
+    if (e.code === 'KeyE') interact();
     if (e.code === 'KeyC') cycleColor();
     if (e.code === 'KeyQ' && !becoController?.active) cycleCap();
     if (e.code === 'KeyF' && !becoController?.active) tryGrabOrDropChunk();
@@ -1301,6 +1437,7 @@ async function boot(): Promise<void> {
   bindBtn(btnAction, () => { isTouchActionDown = true; triggerPrimaryAction(); }, () => { isTouchActionDown = false; });
   bindBtn(document.getElementById('btn-jump'), handleJumpOrSmash);
   bindBtn(btnExcav, toggleExcavator);
+  bindBtn(btnTake, interact);
   bindBtn(document.getElementById('btn-grab'), () => { void audio.unlockAndPreload(); tryGrabOrDropChunk(); });
   bindBtn(document.getElementById('btn-color'), cycleColor);
   bindBtn(btnCap, cycleCap);
@@ -1334,6 +1471,26 @@ async function boot(): Promise<void> {
         smoothedCamPos.set(targetCamX, targetCamY, targetCamZ);
       },
       setTool: (t: PlayerTool) => setTool(t),
+      takeTool: (kind: ToolKind) => takeTool(kind),
+      interact: () => interact(),
+      getToolTableState: () => ({
+        loaded: Boolean(toolTable),
+        isFallback: toolTable?.isFallback ?? null,
+        hasPickedUpTool,
+        playerNearTable,
+        tableFocus,
+        unlocked: [...unlocked],
+        toastText: uiToast?.classList.contains('visible') ? uiToast.textContent : null,
+        objectiveVisible: uiObjective ? uiObjective.style.display !== 'none' : false,
+        props: toolTable
+          ? {
+              hammer: { has: toolTable.hasProp('hammer'), taken: toolTable.isTaken('hammer') },
+              breaker: { has: toolTable.hasProp('breaker'), taken: toolTable.isTaken('breaker') },
+              spray: { has: toolTable.hasProp('spray'), taken: toolTable.isTaken('spray') },
+            }
+          : null,
+        boundsLocal: toolTable ? toolTable.getPropBoundsLocal() : null,
+      }),
       heroSwing: (heavy = false, pitch = 0.05) =>
         heroController?.triggerHammerSwing(heavy, pitch, player.yaw + Math.PI) ?? false,
       toggleExcavator: () => toggleExcavator(),
@@ -1595,6 +1752,9 @@ async function boot(): Promise<void> {
         btnExcav.style.display = 'flex';
         btnExcav.textContent = 'EXIT';
       }
+      if (btnTake) btnTake.style.display = 'none';
+      playerNearTable = false;
+      tableFocus = null;
       uiPrompt.style.display = 'block';
       uiPrompt.textContent = `WASD Drive · Mouse Aim (${Math.round(THREE.MathUtils.radToDeg(becoController.hydraulics.boomLift))}°) · Click SMASH · E Exit`;
     } else {
@@ -1743,7 +1903,14 @@ async function boot(): Promise<void> {
         btnExcav.textContent = 'EXC';
       }
 
+      const tf = computeTableFocus();
+      playerNearTable = tf.near;
+      tableFocus = tf.focus;
+
       const heldIdx = physics.getHeldBlockIdx();
+      if (btnTake) {
+        btnTake.style.display = !nearExc && heldIdx === null && tableFocus !== null ? 'flex' : 'none';
+      }
       if (heldIdx !== null) {
         raycaster.setFromCamera(centerNdc, camera);
         const holdPt = tmpVec.copy(raycaster.ray.origin).addScaledVector(raycaster.ray.direction, 4.4);
@@ -1754,6 +1921,9 @@ async function boot(): Promise<void> {
       } else if (nearExc) {
         uiPrompt.style.display = 'block';
         uiPrompt.textContent = '[E] Drive Excavator (Demolish)';
+      } else if (tableFocus !== null) {
+        uiPrompt.style.display = 'block';
+        uiPrompt.textContent = `Press E to take ${TOOL_LABEL[tableFocus]}`;
       } else {
         if (frameIdx % 4 === 0) {
           raycaster.setFromCamera(centerNdc, camera);
@@ -1767,6 +1937,8 @@ async function boot(): Promise<void> {
         }
       }
     }
+
+    toolTable?.update(now * 0.001, playerNearTable, tableFocus, !hasPickedUpTool);
 
     // Keep tight shadow frustum centered near active viewpoint
     sun.target.position.set(player.x - 4, 0, player.z);
