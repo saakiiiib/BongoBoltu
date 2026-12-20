@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { MURAL } from '../config';
+import { MURAL, PHYSICS } from '../config';
 import type { RapierPhysicsWorld } from '../physics/rapierWorld';
 
 interface RestTransform {
@@ -182,10 +182,6 @@ export class MuralDestructionGrid {
           return vec2(sqrt(md2) - sqrt(md1), cellId);
         }
 
-        vec3 srgbToLinear(vec3 c) {
-          return pow(max(c, vec3(0.0)), vec3(2.2));
-        }
-
         void main() {
           vec3 N = normalize(vWorldNorm);
           vec3 V = normalize(cameraPosition - vWorldPos);
@@ -261,17 +257,17 @@ export class MuralDestructionGrid {
             roughness = 0.92;
           }
 
-          // Physically-balanced outdoor daylight shading (linear space)
+          // Balanced outdoor daylight shading (linear space, rich contrast — zero white washout)
           float ndl = max(dot(N, L), 0.0);
           float hemi = 0.5 + 0.5 * N.y;
-          vec3 skyAmbient = vec3(0.42, 0.49, 0.58) * hemi;
-          vec3 groundBounce = vec3(0.16, 0.15, 0.11) * (1.0 - hemi);
-          vec3 sunLight = vec3(1.45, 1.32, 1.12) * ndl;
+          vec3 skyAmbient = vec3(0.24, 0.29, 0.36) * hemi;
+          vec3 groundBounce = vec3(0.10, 0.09, 0.07) * (1.0 - hemi);
+          vec3 sunLight = vec3(0.96, 0.88, 0.76) * ndl;
 
-          // Subtle GGX-ish specular highlight for wet spray paint & ceramic glaze
+          // Subtle specular sheen for wet spray paint & ceramic mosaic glaze
           vec3 H = normalize(L + V);
-          float specPow = mix(96.0, 14.0, roughness);
-          float specStrength = mix(0.28, 0.02, roughness);
+          float specPow = mix(84.0, 14.0, roughness);
+          float specStrength = mix(0.20, 0.02, roughness);
           float spec = pow(max(dot(N, H), 0.0), specPow) * specStrength * ndl;
 
           vec3 color = albedo * (skyAmbient + groundBounce + sunLight) * bumpShade + vec3(spec);
@@ -365,9 +361,8 @@ export class MuralDestructionGrid {
 
   /** Test if a fast-moving thrown rubble chunk slammed into intact mural blocks */
   shatterFromProjectile(worldPos: THREE.Vector3, speed: number): ShatterResult | null {
-    if (speed < 4.5) return null;
-    const outNormal = this.getOutNormal();
-    const hitDist = 0.72;
+    if (speed < 4.0) return null;
+    const hitDist = 0.92;
     let closestIdx = -1;
     let closestD = hitDist;
 
@@ -381,14 +376,10 @@ export class MuralDestructionGrid {
     }
     if (closestIdx === -1) return null;
 
-    const radius = Math.min(0.95, 0.42 + speed * 0.025);
-    const force = Math.min(3.2, 1.4 + speed * 0.08);
-    // Push broken chunks slightly outward from impact so they scatter cleanly
+    const radius = Math.min(1.18, 0.60 + speed * 0.028);
+    const force = Math.min(1.85, 0.95 + speed * 0.042);
     const res = this.shatterAt(this.restTransforms[closestIdx].pos, radius, force);
-    if (res.broken > 0) {
-      void outNormal;
-      return res;
-    }
+    if (res.broken > 0) return res;
     return null;
   }
 
@@ -397,15 +388,18 @@ export class MuralDestructionGrid {
     this.intact[idx] = 0;
     this.intactCount--;
     const t = this.restTransforms[idx];
+    // Impulses scaled directly by real concrete chunk mass (~18 kg) for realistic heavy tumble & piling
+    const m = PHYSICS.chunkMass;
+    const outVel = (1.6 + Math.random() * 1.9) * Math.min(1.8, forceScale);
     const imp = {
-      x: outNormal.x * (1.8 + Math.random() * 2.2) * forceScale + (Math.random() - 0.5) * 1.4,
-      y: (0.4 + Math.random() * 1.4) * forceScale,
-      z: outNormal.z * (1.8 + Math.random() * 2.2) * forceScale + (Math.random() - 0.5) * 1.4,
+      x: (outNormal.x * outVel + (Math.random() - 0.5) * 1.1) * m,
+      y: (0.25 + Math.random() * 0.85) * Math.min(1.6, forceScale) * m,
+      z: (outNormal.z * outVel + (Math.random() - 0.5) * 1.1) * m,
     };
     const ang = {
-      x: (Math.random() - 0.5) * 8,
-      y: (Math.random() - 0.5) * 8,
-      z: (Math.random() - 0.5) * 8,
+      x: (Math.random() - 0.5) * 6.5,
+      y: (Math.random() - 0.5) * 6.5,
+      z: (Math.random() - 0.5) * 6.5,
     };
     this.physics.spawnDynamicChunk(
       idx,
@@ -467,19 +461,21 @@ export class MuralDestructionGrid {
     const px = uv.x * w;
     const py = (1 - uv.y) * h;
 
-    // Soft radial aerosol spray core + subtle outer overspray mist
-    const jitterX = (Math.random() - 0.5) * radiusPx * 0.25;
-    const jitterY = (Math.random() - 0.5) * radiusPx * 0.25;
+    // Vivid opaque aerosol spray core + feathered edge so paint reads strongly across the mosaic
+    const jitterX = (Math.random() - 0.5) * radiusPx * 0.22;
+    const jitterY = (Math.random() - 0.5) * radiusPx * 0.22;
     const cx = px + jitterX;
     const cy = py + jitterY;
+    const drawR = radiusPx * 1.18;
 
-    const g = this.sprayCtx.createRadialGradient(cx, cy, Math.max(1, radiusPx * 0.1), cx, cy, radiusPx);
+    const g = this.sprayCtx.createRadialGradient(cx, cy, Math.max(2, drawR * 0.22), cx, cy, drawR);
     g.addColorStop(0.0, color);
-    g.addColorStop(0.45, color + 'aa');
+    g.addColorStop(0.58, color + 'e8');
+    g.addColorStop(0.84, color + '88');
     g.addColorStop(1.0, color + '00');
     this.sprayCtx.fillStyle = g;
     this.sprayCtx.beginPath();
-    this.sprayCtx.arc(cx, cy, radiusPx, 0, Math.PI * 2);
+    this.sprayCtx.arc(cx, cy, drawR, 0, Math.PI * 2);
     this.sprayCtx.fill();
 
     // Fine speckled aerosol droplets around rim
@@ -502,7 +498,7 @@ export class MuralDestructionGrid {
     const wi = gy * this.wetGridW + gx;
     this.wetness[wi] = Math.min(3.5, this.wetness[wi] + 0.35);
 
-    if (this.wetness[wi] > 1.05 && this.activeDrips.length < 48 && Math.random() < 0.42) {
+    if (this.wetness[wi] > 0.85 && this.activeDrips.length < 48 && Math.random() < 0.5) {
       this.activeDrips.push({
         x: cx + (Math.random() - 0.5) * radiusPx * 0.55,
         y: cy + radiusPx * 0.15,

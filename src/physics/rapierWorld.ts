@@ -199,17 +199,18 @@ export class RapierPhysicsWorld {
     const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(pos.x, pos.y, pos.z)
       .setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w })
-      .setLinearDamping(0.22)
-      .setAngularDamping(0.35)
+      .setLinearDamping(0.18)
+      .setAngularDamping(0.42)
       .setCanSleep(true);
     const body = this.world.createRigidBody(bodyDesc);
 
+    // Real concrete block mass (~18 kg) so impulses tumble naturally and rubble piles solidly at the base
     const colDesc = RAPIER.ColliderDesc.cuboid(halfExtents.x, halfExtents.y, halfExtents.z)
       .setRestitution(PHYSICS.chunkRestitution)
       .setFriction(PHYSICS.chunkFriction)
-      .setDensity(2.2)
+      .setMass(PHYSICS.chunkMass)
       .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS)
-      .setContactForceEventThreshold(28.0);
+      .setContactForceEventThreshold(45.0);
     const collider = this.world.createCollider(colDesc, body);
 
     body.applyImpulse(impulse, true);
@@ -310,8 +311,8 @@ export class RapierPhysicsWorld {
       return;
     }
     rec.body.setGravityScale(1.0, true);
-    rec.body.setLinearDamping(0.22);
-    rec.body.setAngularDamping(0.35);
+    rec.body.setLinearDamping(0.18);
+    rec.body.setAngularDamping(0.42);
     rec.body.wakeUp();
     if (throwVelocity) {
       rec.body.setLinvel(throwVelocity, true);

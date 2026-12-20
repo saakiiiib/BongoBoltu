@@ -83,7 +83,7 @@ export class DebrisAndDustPool {
   private readonly dummy = new THREE.Object3D();
   private readonly dustTex: THREE.CanvasTexture;
 
-  constructor(scene: THREE.Scene, maxDust = 160, maxChips = 260) {
+  constructor(scene: THREE.Scene, maxDust = 110, maxChips = 180) {
     this.dustTex = createDustPuffTexture();
 
     // Dust sprite pool (uses Three.js native camera-facing billboarding cleanly)
@@ -126,7 +126,7 @@ export class DebrisAndDustPool {
       envMapIntensity: 0.35,
     });
     this.chipMesh = new THREE.InstancedMesh(chipGeo, chipMat, maxChips);
-    this.chipMesh.castShadow = true;
+    this.chipMesh.castShadow = false;
     this.chipMesh.receiveShadow = true;
     this.chipMesh.frustumCulled = false;
 

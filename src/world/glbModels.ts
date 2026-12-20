@@ -21,6 +21,7 @@ export interface WorldGlbPlacement {
   root: THREE.Group;
   colliders: BoxColliderDef[];
   walkObstacles: WalkObstacleDef[];
+  sprayableMeshes: THREE.Mesh[];
   mixer?: THREE.AnimationMixer;
   clipNames: string[];
 }
@@ -70,6 +71,7 @@ function tuneGlbMeshes(
     hidePattern?: RegExp;
     castShadow?: boolean;
     receiveShadow?: boolean;
+    freezeStatic?: boolean;
     onMesh?: (mesh: THREE.Mesh) => void;
   }
 ): void {
@@ -84,14 +86,18 @@ function tuneGlbMeshes(
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
     for (const m of mats) {
       if (m instanceof THREE.MeshStandardMaterial) {
-        if (m.metalness > 0.4 || m.roughness < 0.35) {
-          m.envMapIntensity = Math.max(m.envMapIntensity, 1.15);
+        if (m.metalness > 0.45 || m.roughness < 0.28) {
+          m.envMapIntensity = Math.min(1.0, Math.max(m.envMapIntensity, 0.72));
         } else {
-          m.envMapIntensity = Math.max(m.envMapIntensity, 0.45);
+          m.envMapIntensity = Math.min(0.42, m.envMapIntensity);
         }
       }
     }
     opts.onMesh?.(obj);
+    if (opts.freezeStatic) {
+      obj.matrixAutoUpdate = false;
+      obj.updateMatrix();
+    }
   });
 }
 
@@ -174,7 +180,7 @@ export async function loadMainGateGlb(): Promise<WorldGlbPlacement | null> {
     undefined,
     () => true
   );
-  tuneGlbMeshes(gltf.scene, { hidePattern: /^COL_/i, castShadow: true, receiveShadow: true });
+  tuneGlbMeshes(gltf.scene, { hidePattern: /^COL_/i, castShadow: true, receiveShadow: true, freezeStatic: true });
 
   const root = new THREE.Group();
   root.name = 'main-gate-glb';
@@ -182,7 +188,7 @@ export async function loadMainGateGlb(): Promise<WorldGlbPlacement | null> {
   root.rotation.y = p.yaw;
   root.add(gltf.scene);
 
-  return { root, colliders, walkObstacles, clipNames: gltf.animations.map((a) => a.name) };
+  return { root, colliders, walkObstacles, sprayableMeshes: [], clipNames: gltf.animations.map((a) => a.name) };
 }
 
 export async function loadMainGateSurroundingsGlb(): Promise<WorldGlbPlacement | null> {
@@ -196,13 +202,17 @@ export async function loadMainGateSurroundingsGlb(): Promise<WorldGlbPlacement |
     /^COL_ground_floor$/i,
     (name) => /^COL_(boundary_wall|krishnachura_island)/i.test(name)
   );
+  const sprayableMeshes: THREE.Mesh[] = [];
   tuneGlbMeshes(gltf.scene, {
     hidePattern: /^COL_/i,
     castShadow: true,
     receiveShadow: true,
+    freezeStatic: true,
     onMesh: (m) => {
-      // Avoid floor planes casting self-shadows
-      if (/^Floor_|^Highway_Shoulder/i.test(m.name)) m.castShadow = false;
+      if (/^Floor_|^Highway_Shoulder/i.test(m.name)) {
+        m.castShadow = false;
+        sprayableMeshes.push(m);
+      }
     },
   });
 
@@ -212,7 +222,7 @@ export async function loadMainGateSurroundingsGlb(): Promise<WorldGlbPlacement |
   root.rotation.y = p.yaw;
   root.add(gltf.scene);
 
-  return { root, colliders, walkObstacles, clipNames: gltf.animations.map((a) => a.name) };
+  return { root, colliders, walkObstacles, sprayableMeshes, clipNames: gltf.animations.map((a) => a.name) };
 }
 
 export async function loadDianaChattarGlb(): Promise<WorldGlbPlacement | null> {
@@ -226,14 +236,25 @@ export async function loadDianaChattarGlb(): Promise<WorldGlbPlacement | null> {
     /^COL_Diana_Ground$/i,
     (name) => /^COL_(Bench|LampPost|TreeTrunk)/i.test(name)
   );
+  const sprayableMeshes: THREE.Mesh[] = [];
+  const tmpBox = new THREE.Box3();
+  const tmpCenter = new THREE.Vector3();
+  gltf.scene.updateMatrixWorld(true);
   tuneGlbMeshes(gltf.scene, {
-    // Hide duplicate mural apron/plinth inside diana-chattar.glb so mural-structure.glb owns the monument cleanly
     hidePattern: /^(COL_|Diana_Mural_WhitePlinthDeck|Diana_Mural_TerracottaApron)/i,
     castShadow: true,
     receiveShadow: true,
+    freezeStatic: true,
     onMesh: (m) => {
-      if (/Asphalt|Lawn|Grass|Walkway|Dropoff/i.test(m.name)) m.castShadow = false;
-      // Drop Island 1 flat lawn slightly beneath mural-structure Step 1 top (y = 0.20) to eliminate Z-fighting
+      if (/Asphalt|Lawn|Grass|Walkway|Dropoff/i.test(m.name)) {
+        m.castShadow = false;
+        sprayableMeshes.push(m);
+      } else {
+        // Skip shadow casting on far west outer props (>58 m from corridor) for zero-loss shadow speedup
+        tmpBox.setFromObject(m);
+        tmpBox.getCenter(tmpCenter);
+        if (Math.hypot(tmpCenter.x - 16, tmpCenter.z) > 58) m.castShadow = false;
+      }
       if (m.name === 'Diana_Island1_Lawn') {
         m.position.y -= 0.04;
       }
@@ -246,7 +267,7 @@ export async function loadDianaChattarGlb(): Promise<WorldGlbPlacement | null> {
   root.rotation.y = p.yaw;
   root.add(gltf.scene);
 
-  return { root, colliders, walkObstacles, clipNames: gltf.animations.map((a) => a.name) };
+  return { root, colliders, walkObstacles, sprayableMeshes, clipNames: gltf.animations.map((a) => a.name) };
 }
 
 export async function loadMuralStructureGlb(): Promise<WorldGlbPlacement | null> {
@@ -260,11 +281,15 @@ export async function loadMuralStructureGlb(): Promise<WorldGlbPlacement | null>
     undefined,
     (name) => /^COL_Mural_Plinth_Tier1$/i.test(name)
   );
+  const sprayableMeshes: THREE.Mesh[] = [];
   tuneGlbMeshes(gltf.scene, {
-    // Keep Mural_Rebar visible behind shattered blocks! Hide static tiles, backing slab & prefab anchor
     hidePattern: /^(COL_|Mural_Tile_|Mural_Backing|Rubble_Prefab)/i,
     castShadow: true,
     receiveShadow: true,
+    freezeStatic: true,
+    onMesh: (m) => {
+      if (/Step|Plinth/i.test(m.name)) sprayableMeshes.push(m);
+    },
   });
 
   const root = new THREE.Group();
@@ -273,7 +298,7 @@ export async function loadMuralStructureGlb(): Promise<WorldGlbPlacement | null>
   root.rotation.y = p.yaw;
   root.add(gltf.scene);
 
-  return { root, colliders, walkObstacles, clipNames: gltf.animations.map((a) => a.name) };
+  return { root, colliders, walkObstacles, sprayableMeshes, clipNames: gltf.animations.map((a) => a.name) };
 }
 
 export async function loadExcavatorGlb(): Promise<WorldGlbPlacement | null> {
@@ -304,5 +329,5 @@ export async function loadExcavatorGlb(): Promise<WorldGlbPlacement | null> {
     action.play();
   }
 
-  return { root, colliders, walkObstacles, mixer, clipNames };
+  return { root, colliders, walkObstacles, sprayableMeshes: [], mixer, clipNames };
 }

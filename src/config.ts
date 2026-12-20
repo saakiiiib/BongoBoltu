@@ -28,8 +28,8 @@ export const MURAL = {
 
 export const PHYSICS = {
   gravity: -16.0,
-  maxActiveDynamicChunks: 320,
+  maxActiveDynamicChunks: 180,
   chunkMass: 18.0,
-  chunkRestitution: 0.18,
-  chunkFriction: 0.78
+  chunkRestitution: 0.14,
+  chunkFriction: 0.88
 };
