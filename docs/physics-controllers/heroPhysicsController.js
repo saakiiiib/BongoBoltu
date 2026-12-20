@@ -6,6 +6,14 @@
 
 import * as THREE from 'three';
 
+const COLLISION_GROUP_WORLD = 0x1;
+const COLLISION_GROUP_DEBRIS = 0x2;
+const COLLISION_GROUP_LOW_STEPS = 0x8;
+const COLLISION_GROUP_HERO = 0x20;
+const HERO_GROUPS =
+  ((COLLISION_GROUP_HERO & 0xffff) << 16) |
+  ((COLLISION_GROUP_WORLD | COLLISION_GROUP_DEBRIS | COLLISION_GROUP_LOW_STEPS | COLLISION_GROUP_HERO) & 0xffff);
+
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
@@ -77,7 +85,8 @@ export class HeroPhysicsController {
     this.body = world.createRigidBody(bodyDesc);
     const colDesc = rapier.ColliderDesc.capsule(this.capsuleHalfHeight, this.capsuleRadius)
       .setFriction(0.9)
-      .setRestitution(0.0);
+      .setRestitution(0.0)
+      .setCollisionGroups(HERO_GROUPS);
     this.collider = world.createCollider(colDesc, this.body);
 
     this.charController = world.createCharacterController(0.02);
@@ -125,6 +134,7 @@ export class HeroPhysicsController {
     };
 
     this._prevStepPhase = 0;
+    this._isDrilling = false;
 
     this.weaponHolders = { hammer: null, breaker: null };
     this.toolCarryState = {
@@ -214,8 +224,9 @@ export class HeroPhysicsController {
 
   setTool(toolName) {
     this.equippedTool = toolName;
+    this._isDrilling = false;
     if (!this.swing.active) {
-      this._updateLocomotionAnim(0, false);
+      this._updateLocomotionAnim(0, false, false);
     }
   }
 
@@ -266,6 +277,7 @@ export class HeroPhysicsController {
     if (this.currentAnim === name || !this.actions[name]) return;
     const next = this.actions[name];
     const prev = this.currentAnim ? this.actions[this.currentAnim] : null;
+    next.paused = false;
     next.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
     if (prev) prev.crossFadeTo(next, fadeSec, false);
     this.currentAnim = name;
@@ -329,11 +341,16 @@ export class HeroPhysicsController {
       this.verticalVel = Math.max(-22.0, this.verticalVel - 18.5 * safeDt);
     }
 
-    this.charController.computeColliderMovement(this.collider, {
-      x: this.velocity.x * safeDt,
-      y: this.verticalVel * safeDt,
-      z: this.velocity.z * safeDt,
-    });
+    this.charController.computeColliderMovement(
+      this.collider,
+      {
+        x: this.velocity.x * safeDt,
+        y: this.verticalVel * safeDt,
+        z: this.velocity.z * safeDt,
+      },
+      undefined,
+      HERO_GROUPS
+    );
     const corrected = this.charController.computedMovement();
     this.grounded = this.charController.computedGrounded();
 
@@ -350,10 +367,11 @@ export class HeroPhysicsController {
     this.leanPitch = THREE.MathUtils.lerp(this.leanPitch, targetLeanPitch, 8 * safeDt);
     this.root.rotation.set(this.leanPitch, this.facingYaw, this.leanRoll, 'YXZ');
 
+    this._isDrilling = Boolean(input.isDrilling) && this.equippedTool === 'breaker';
     if (this.swing.active) {
       this._updateHammerSwing(safeDt, hitTargets);
     } else {
-      this._updateLocomotionAnim(horizSpeed, isSprinting);
+      this._updateLocomotionAnim(horizSpeed, isSprinting, this._isDrilling);
     }
 
     this.mixer.update(safeDt);
@@ -367,7 +385,7 @@ export class HeroPhysicsController {
     this._updateCameraShake(safeDt);
   }
 
-  _updateLocomotionAnim(horizSpeed, isSprinting) {
+  _updateLocomotionAnim(horizSpeed, isSprinting, isDrilling = false) {
     if (horizSpeed > 3.2 || (isSprinting && horizSpeed > 1.8)) {
       this.playAnim('Run', 0.14);
       const act = this.actions.Run;
@@ -387,7 +405,17 @@ export class HeroPhysicsController {
     } else if (this.equippedTool === 'spray' && this.actions.SprayPaint) {
       this.playAnim('SprayPaint', 0.18);
     } else if (this.equippedTool === 'breaker' && this.actions.BreakerHold) {
-      this.playAnim('BreakerHold', 0.18);
+      this.playAnim('BreakerHold', 0.14);
+      const act = this.actions.BreakerHold;
+      if (isDrilling) {
+        act.paused = false;
+        act.setEffectiveTimeScale(1.0);
+      } else {
+        // Hold breaker completely still when idle (zero running animation / vibration)
+        act.setEffectiveTimeScale(0.0);
+        act.time = 0.0;
+        act.paused = true;
+      }
     } else {
       this.playAnim(this.equippedTool === 'hammer' ? 'HammerIdle' : 'Idle', 0.2);
     }
@@ -430,14 +458,14 @@ export class HeroPhysicsController {
       if (this.swing.hasPrevHead && hitTargets.length > 0) {
         const sweepVec = _v3.subVectors(headPos, this.swing.prevHeadPos);
         const sweepDist = sweepVec.length();
-        const headSpeedMps = Math.max(12.0, sweepDist / Math.max(dt, 0.004));
+        const headSpeedMps = Math.max(6.0, sweepDist / Math.max(dt, 0.004));
 
         if (sweepDist > 0.008) {
           const ray = new THREE.Raycaster(
             this.swing.prevHeadPos,
             sweepVec.clone().normalize(),
             0,
-            sweepDist + 0.52
+            sweepDist + 0.36
           );
           const hits = ray.intersectObjects(hitTargets, true);
           if (hits.length > 0) {
@@ -448,7 +476,7 @@ export class HeroPhysicsController {
               headSpeedMps
             );
           } else {
-            _tmpSphere.set(headPos, 0.52);
+            _tmpSphere.set(headPos, 0.36);
             for (const target of hitTargets) {
               _tmpBox.setFromObject(target);
               if (_tmpBox.intersectsSphere(_tmpSphere)) {
@@ -471,7 +499,7 @@ export class HeroPhysicsController {
 
   _resolveConcreteImpact(point, faceNormal, mesh, headSpeedMps) {
     this.swing.hitConsumed = true;
-    const clampedSpeed = THREE.MathUtils.clamp(headSpeedMps, 10.0, 30.0);
+    const clampedSpeed = THREE.MathUtils.clamp(headSpeedMps, 6.0, 30.0);
     const impulseNs = this.swing.hammerHeadMassKg * clampedSpeed * (this.swing.heavy ? 1.45 : 1.0);
 
     const num = (k, d) => (typeof this.meta[k] === 'number' ? this.meta[k] : d);
@@ -493,7 +521,7 @@ export class HeroPhysicsController {
         normal,
         force: impulseNs,
         heavy: this.swing.heavy,
-        radius: this.swing.heavy ? 0.78 : 0.60,
+        radius: this.swing.heavy ? 0.50 : 0.36,
         mesh,
       });
     }
