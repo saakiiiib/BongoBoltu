@@ -82,8 +82,15 @@ export class DebrisAndDustPool {
 
   private readonly dummy = new THREE.Object3D();
   private readonly dustTex: THREE.CanvasTexture;
+  private readonly getGroundHeight?: (x: number, z: number) => number;
 
-  constructor(scene: THREE.Scene, maxDust = 110, maxChips = 180) {
+  constructor(
+    scene: THREE.Scene,
+    maxDust = 110,
+    maxChips = 180,
+    getGroundHeight?: (x: number, z: number) => number
+  ) {
+    this.getGroundHeight = getGroundHeight;
     this.dustTex = createDustPuffTexture();
 
     // Dust sprite pool (uses Three.js native camera-facing billboarding cleanly)
@@ -335,9 +342,10 @@ export class DebrisAndDustPool {
         c.rot.y += c.angVel.y * dt;
         c.rot.z += c.angVel.z * dt;
 
-        // Ground bounce at y = 0.03
-        if (c.pos.y < 0.03) {
-          c.pos.y = 0.03;
+        // Bounce off steps/plinth/ground at local surface height + 0.03 m
+        const floorY = (this.getGroundHeight ? this.getGroundHeight(c.pos.x, c.pos.z) : 0) + 0.03;
+        if (c.pos.y < floorY) {
+          c.pos.y = floorY;
           c.vel.y = -c.vel.y * 0.32;
           c.vel.x *= 0.65;
           c.vel.z *= 0.65;

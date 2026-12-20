@@ -66,6 +66,7 @@ export class BecoPhysicsController {
 
   public chassisPitchRock = 0;
   public chassisPitchVel = 0;
+  public rampPitch = 0;
   public readonly maxChassisRockRad = THREE.MathUtils.degToRad(1.8);
 
   public readonly hydraulics = {
@@ -115,6 +116,8 @@ export class BecoPhysicsController {
     stick: THREE.Quaternion;
     bucket: THREE.Quaternion;
   };
+  private readonly rapier: typeof RAPIER_NS;
+  private readonly world: RAPIER_NS.World;
   private readonly demolitionSystem: DemolitionSystemLike | null;
   private readonly onBucketImpact: ((ev: BecoBucketImpactEvent) => void) | null;
   private readonly _qTmp = new THREE.Quaternion();
@@ -139,6 +142,8 @@ export class BecoPhysicsController {
     const clips = opts.clips ?? [];
     this.root = opts.becoRoot;
     this.yaw = opts.startYaw ?? 0;
+    this.rapier = opts.rapier;
+    this.world = opts.world;
     this.demolitionSystem = opts.demolitionSystem ?? null;
     this.onBucketImpact = opts.onBucketImpact ?? null;
     this.clipNames = clips.map((c) => c.name);
@@ -327,13 +332,36 @@ export class BecoPhysicsController {
       this.maxChassisRockRad
     );
 
-    this.root.position.set(cur.x + move.x, cur.y + move.y - this.trackHalfH, cur.z + move.z);
-    this.root.rotation.set(this.chassisPitchRock, this.yaw, 0, 'YXZ');
+    const nx = cur.x + move.x;
+    const ny = cur.y + move.y;
+    const nz = cur.z + move.z;
+
+    // Sample front/rear tread ground heights so chassis visually pitches along the stair ramp
+    const probeDist = Math.min(1.65, this.trackHalfL * 0.72);
+    const sinY = Math.sin(this.yaw);
+    const cosY = Math.cos(this.yaw);
+    const probeStartY = ny + 0.8;
+    const yFront = this._sampleTreadHeight(nx + sinY * probeDist, probeStartY, nz + cosY * probeDist);
+    const yRear = this._sampleTreadHeight(nx - sinY * probeDist, probeStartY, nz - cosY * probeDist);
+    const targetRampPitch =
+      yFront !== null && yRear !== null
+        ? THREE.MathUtils.clamp(-Math.atan2(yFront - yRear, probeDist * 2), -0.55, 0.55)
+        : 0;
+    this.rampPitch = THREE.MathUtils.lerp(this.rampPitch, targetRampPitch, 1 - Math.exp(-10 * safeDt));
+
+    this.root.position.set(nx, ny - this.trackHalfH, nz);
+    this.root.rotation.set(this.rampPitch + this.chassisPitchRock, this.yaw, 0, 'YXZ');
 
     this.mixer.update(safeDt);
     this._updateLiveHydraulics(safeDt, input);
     this._updateBucketSweep(safeDt, hitTargets);
     this._updateShake(safeDt);
+  }
+
+  private _sampleTreadHeight(wx: number, startY: number, wz: number): number | null {
+    const ray = new this.rapier.Ray({ x: wx, y: startY, z: wz }, { x: 0, y: -1, z: 0 });
+    const hit = this.world.castRay(ray, 3.0, true, undefined, EXCAVATOR_GROUPS, this.collider);
+    return hit ? startY - hit.timeOfImpact : null;
   }
 
   private _updateLiveHydraulics(dt: number, input: BecoInput): void {

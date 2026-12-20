@@ -285,7 +285,12 @@ export class HeroPhysicsController {
     }
   }
 
+  setCollisionEnabled(enabled: boolean): void {
+    this.collider.setEnabled(enabled);
+  }
+
   teleport(x: number, y: number, z: number, facingYaw?: number): void {
+    this.collider.setEnabled(true);
     this.body.setTranslation({ x, y: y + this.capsuleHeight * 0.5, z }, true);
     this.body.setNextKinematicTranslation({ x, y: y + this.capsuleHeight * 0.5, z });
     this.velocity.set(0, 0, 0);

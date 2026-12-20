@@ -25,7 +25,7 @@ export const LOW_STEPS_GROUPS = packCollisionGroups(
 );
 export const EXCAVATOR_GROUPS = packCollisionGroups(
   COLLISION_GROUP_EXCAVATOR,
-  COLLISION_GROUP_WORLD | COLLISION_GROUP_EXCAVATOR_RAMP
+  COLLISION_GROUP_WORLD | COLLISION_GROUP_EXCAVATOR_RAMP | COLLISION_GROUP_HERO
 );
 export const EXCAVATOR_RAMP_GROUPS = packCollisionGroups(
   COLLISION_GROUP_EXCAVATOR_RAMP,
@@ -33,7 +33,11 @@ export const EXCAVATOR_RAMP_GROUPS = packCollisionGroups(
 );
 export const HERO_GROUPS = packCollisionGroups(
   COLLISION_GROUP_HERO,
-  COLLISION_GROUP_WORLD | COLLISION_GROUP_DEBRIS | COLLISION_GROUP_LOW_STEPS | COLLISION_GROUP_HERO
+  COLLISION_GROUP_WORLD |
+    COLLISION_GROUP_DEBRIS |
+    COLLISION_GROUP_LOW_STEPS |
+    COLLISION_GROUP_EXCAVATOR |
+    COLLISION_GROUP_HERO
 );
 
 export interface DynamicChunkRecord {
@@ -351,30 +355,34 @@ export class RapierPhysicsWorld {
   }
 
   /**
-   * Push dynamic chunks caught inside the excavator track footprint (3.4 x 4.8 m, y < 1.1)
-   * outward and forward so rubble visibly parts under the moving treads.
-   * Frozen bricks are intentionally ghosted by the tracks (EXCAVATOR collides with WORLD only).
+   * Push dynamic chunks caught inside the excavator track footprint (3.4 x 4.8 m, relative y < baseY + 1.1)
+   * outward and forward (including tangential pivot-turn impulses when turning in place).
+   * Frozen bricks are intentionally ghosted by the tracks (EXCAVATOR ignores DEBRIS).
    */
   pushChunksInFootprint(
-    center: { x: number; z: number },
+    center: { x: number; y?: number; z: number },
     yaw: number,
     halfW: number,
     halfL: number,
-    vel: { x: number; z: number }
+    vel: { x: number; z: number },
+    turnRate = 0
   ): number {
     const speed = Math.hypot(vel.x, vel.z);
-    if (speed < 0.05) return 0;
+    const hasLinear = speed >= 0.05;
+    const hasTurn = Math.abs(turnRate) >= 0.05;
+    if (!hasLinear && !hasTurn) return 0;
 
     const c = Math.cos(yaw);
     const s = Math.sin(yaw);
-    const fx = vel.x / speed;
-    const fz = vel.z / speed;
+    const fx = hasLinear ? vel.x / speed : 0;
+    const fz = hasLinear ? vel.z / speed : 0;
+    const maxChunkY = (center.y ?? 0) + 1.1;
     let pushed = 0;
 
     for (const rec of this.dynamicChunks.values()) {
       if (rec.blockIdx === this.heldBlockIdx || !rec.body.isDynamic()) continue;
       const p = rec.body.translation();
-      if (p.y >= 1.1) continue;
+      if (p.y >= maxChunkY) continue;
 
       const dx = p.x - center.x;
       const dz = p.z - center.z;
@@ -385,15 +393,31 @@ export class RapierPhysicsWorld {
       const sideSign = lx >= 0 ? 1 : -1;
       const rx = c * sideSign;
       const rz = -s * sideSign;
-      const pushScale = PHYSICS.chunkMass * Math.min(3.5, 1.4 + speed * 0.65);
+
+      // Tangential velocity induced by pivot rotation around excavator center
+      let tx = 0;
+      let tz = 0;
+      let tangSpeed = 0;
+      if (hasTurn) {
+        const vxTurn = dz * turnRate;
+        const vzTurn = -dx * turnRate;
+        tangSpeed = Math.hypot(vxTurn, vzTurn);
+        if (tangSpeed > 1e-4) {
+          tx = vxTurn / tangSpeed;
+          tz = vzTurn / tangSpeed;
+        }
+      }
+
+      const effSpeed = Math.max(speed, tangSpeed * 0.7);
+      const pushScale = PHYSICS.chunkMass * Math.min(3.5, 1.4 + effSpeed * 0.65);
 
       rec.body.wakeUp();
       rec.slowFrames = 0;
       rec.body.applyImpulse(
         {
-          x: (rx * 0.85 + fx * 0.55) * pushScale,
+          x: (rx * 0.8 + fx * 0.55 + tx * 0.6) * pushScale,
           y: PHYSICS.chunkMass * (0.45 + Math.random() * 0.35),
-          z: (rz * 0.85 + fz * 0.55) * pushScale,
+          z: (rz * 0.8 + fz * 0.55 + tz * 0.6) * pushScale,
         },
         true
       );

@@ -256,7 +256,9 @@ async function boot(): Promise<void> {
   // Pre-anchor portrait base while grid is empty so late mural-structure.glb never calls reset()
   mural.setPortraitBaseY(WORLD_PLACEMENTS.muralStructure.portraitBaseY);
   const groundSpray = new GroundSprayLayer(scene, 480);
-  const vfx = new DebrisAndDustPool(scene);
+  const vfx = new DebrisAndDustPool(scene, 110, 180, (wx, wz) =>
+    muralGlbLoaded || backdrop.muralMonument?.group?.visible ? getGroundHeightAt(wx, wz) : 0
+  );
   const audio = new SoundEngine();
 
   // Keep procedural fallbacks hidden at boot; reveal only if GLB resolves null or gate times out
@@ -516,8 +518,11 @@ async function boot(): Promise<void> {
     .then((res) => {
       if (!res) {
         if (backdrop.muralMonument?.group) backdrop.muralMonument.group.visible = true;
-        mural.setPortraitBaseY(2.12);
-        updateUI();
+        // Do not wipe existing broken blocks/rubble if a late 404 arrives after gate timeout
+        if (mural.intactCount === mural.total && physics.dynamicChunks.size === 0) {
+          mural.setPortraitBaseY(2.12);
+          updateUI();
+        }
         return null;
       }
       muralSettledOk = true;
@@ -773,6 +778,13 @@ async function boot(): Promise<void> {
 
   function toggleExcavator(): void {
     if (!becoController) return;
+    isPointerDown = false;
+    isTouchActionDown = false;
+    isDragging = false;
+    drillCooldown = 0;
+    fallbackStudent.setDrilling(false);
+    if (weaponBreakerInner) weaponBreakerInner.position.set(0, 0, 0);
+
     if (becoController.active) {
       becoController.active = false;
       const exit = becoController.getExitSpot();
@@ -794,7 +806,10 @@ async function boot(): Promise<void> {
       becoController.active = true;
       excavAimYaw = becoController.yaw + becoController.hydraulics.turretYaw;
       excavAimPitch = THREE.MathUtils.clamp(excavAimPitch, EXCAV_PITCH_MIN, EXCAV_PITCH_MAX);
-      if (heroController) heroController.root.visible = false;
+      if (heroController) {
+        heroController.root.visible = false;
+        heroController.setCollisionEnabled(false);
+      }
       fallbackStudent.group.visible = false;
       uiTool.textContent = 'Excavator (E)';
     }
@@ -805,7 +820,7 @@ async function boot(): Promise<void> {
     if (!becoController?.active) return;
     const order: ('wall_smash' | 'high_rip' | 'scoop')[] = ['wall_smash', 'high_rip', 'scoop'];
     const kind = excavAimPitch > 0.55 ? 'high_rip' : order[excavAttackIdx++ % order.length];
-    becoController.triggerAttack(kind);
+    if (!becoController.triggerAttack(kind)) return;
     audio.playHammerHit(1.2);
     cameraShake = Math.min(0.24, cameraShake + 0.06);
   }
@@ -1426,23 +1441,28 @@ async function boot(): Promise<void> {
         muralHitTargets
       );
 
-      // Push loose dynamic rubble chunks outward/forward under the moving excavator tracks
+      // Push loose dynamic rubble chunks outward/forward under the moving or pivoting excavator tracks
       if (Math.abs(becoController.forwardSpeed) > 0.08 || Math.abs(becoController.turnRate) > 0.05) {
         physics.pushChunksInFootprint(
-          { x: becoController.root.position.x, z: becoController.root.position.z },
+          {
+            x: becoController.root.position.x,
+            y: becoController.root.position.y,
+            z: becoController.root.position.z,
+          },
           becoController.yaw,
           1.7,
           2.4,
           {
             x: Math.sin(becoController.yaw) * becoController.forwardSpeed,
             z: Math.cos(becoController.yaw) * becoController.forwardSpeed,
-          }
+          },
+          becoController.turnRate
         );
       }
 
       player.x = becoController.root.position.x;
       player.z = becoController.root.position.z;
-      player.y = 0;
+      player.y = becoController.root.position.y;
 
       // Camera orbits cleanly behind the turret aim direction so aiming UP shows the full 11.1 m mural top!
       const bp = becoController.root.position;
