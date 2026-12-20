@@ -253,12 +253,16 @@ async function boot(): Promise<void> {
   await physics.init(walkablePoly, backdrop.muralMonument?.colliders || []);
 
   const mural = new MuralDestructionGrid(scene, physics);
+  // Pre-anchor portrait base while grid is empty so late mural-structure.glb never calls reset()
+  mural.setPortraitBaseY(WORLD_PLACEMENTS.muralStructure.portraitBaseY);
   const groundSpray = new GroundSprayLayer(scene, 480);
   const vfx = new DebrisAndDustPool(scene);
   const audio = new SoundEngine();
 
-  // Procedural student fallback visible immediately until student-hero.glb loads
+  // Keep procedural fallbacks hidden at boot; reveal only if GLB resolves null or gate times out
+  if (backdrop.muralMonument?.group) backdrop.muralMonument.group.visible = false;
   const fallbackStudent = new StudentCharacter();
+  fallbackStudent.group.visible = false;
   scene.add(fallbackStudent.group);
 
   // Physics-driven Hero & Beco v2 controllers (activated as their GLBs finish loading)
@@ -306,6 +310,9 @@ async function boot(): Promise<void> {
   const uiAudio = document.getElementById('ui-audio')!;
   const uiPrompt = document.getElementById('ui-prompt')!;
   const uiModels = document.getElementById('ui-models')!;
+  const loadingOverlay = document.getElementById('loading-overlay');
+  const loadingStatus = document.getElementById('loading-status');
+  const loadingBarFill = document.getElementById('loading-bar-fill') as HTMLElement | null;
   const btnAction = document.getElementById('btn-action') as HTMLButtonElement | null;
   const btnExcav = document.getElementById('btn-excav') as HTMLButtonElement | null;
   const btnColorDot = document.getElementById('btn-color-dot') as HTMLElement | null;
@@ -373,7 +380,24 @@ async function boot(): Promise<void> {
     heroController?.setTool(tool === 'hands' ? 'none' : tool);
   }
 
-  // Non-blocking background GLB streaming (all 9 models)
+  // Loading gate tracking (7 critical assets; spray & breaker stream in the background)
+  const GATE_ASSETS = [
+    'student-hero',
+    'sledgehammer',
+    'mural-structure',
+    'beco-excavator',
+    'main-gate',
+    'main-gate-surroundings',
+    'diana-chattar',
+  ] as const;
+  type GateAsset = (typeof GATE_ASSETS)[number];
+  const settledGate = new Set<GateAsset>();
+  let mainGateSettledOk = false;
+  let muralSettledOk = false;
+  let heroSettledOk = false;
+  let gateDismissed = false;
+  let gateTimedOut = false;
+
   let loadedGlbCount = 0;
   const totalGlbs = 9;
   const markGlbLoaded = (name: string) => {
@@ -382,6 +406,53 @@ async function boot(): Promise<void> {
     if (loadedGlbCount >= totalGlbs) uiModels.style.color = '#86efac';
     void name;
   };
+  const updateLoadingUi = () => {
+    const n = settledGate.size;
+    const total = GATE_ASSETS.length;
+    if (loadingStatus) loadingStatus.textContent = `Loading IU Campus… ${n}/${total}`;
+    if (loadingBarFill) loadingBarFill.style.width = `${Math.round((n / total) * 100)}%`;
+  };
+
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  let totalTimer: ReturnType<typeof setTimeout> | null = null;
+  let resolveGate!: (timedOut: boolean) => void;
+  let gateFinished = false;
+  const finishGate = (timedOut: boolean) => {
+    if (gateFinished) return;
+    gateFinished = true;
+    gateTimedOut = timedOut;
+    if (idleTimer !== null) clearTimeout(idleTimer);
+    if (totalTimer !== null) clearTimeout(totalTimer);
+    if (timedOut) {
+      // Show procedural fallbacks for any unsettled critical models; late GLBs swap in cleanly
+      if (!mainGateSettledOk && backdrop.mainGate?.group) backdrop.mainGate.group.visible = true;
+      if (!muralSettledOk && backdrop.muralMonument?.group) backdrop.muralMonument.group.visible = true;
+      if (!heroSettledOk) fallbackStudent.group.visible = true;
+    }
+    resolveGate(timedOut);
+  };
+  const resetIdleTimer = () => {
+    if (gateFinished) return;
+    if (idleTimer !== null) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => finishGate(true), 15000);
+  };
+  const gatePromise = new Promise<boolean>((resolve) => {
+    resolveGate = resolve;
+    resetIdleTimer();
+    totalTimer = setTimeout(() => finishGate(true), 45000);
+  });
+  const settleGate = (asset: GateAsset) => {
+    if (settledGate.has(asset)) return;
+    settledGate.add(asset);
+    updateLoadingUi();
+    if (settledGate.size >= GATE_ASSETS.length) {
+      finishGate(false);
+    } else {
+      resetIdleTimer();
+    }
+  };
+  updateLoadingUi();
+
   const registerWorldGlb = (placement: WorldGlbPlacement) => {
     scene.add(placement.root);
     for (const c of placement.colliders) {
@@ -391,141 +462,194 @@ async function boot(): Promise<void> {
     for (const m of placement.sprayableMeshes) sprayTargets.push(m);
   };
 
-  // 1) Main Gate GLB — fallback stays hidden unless GLB load fails (ZERO duplicate gates at launch!)
-  void loadMainGateGlb().then((res) => {
-    if (!res) {
-      // Only show procedural fallback gate if main-gate.glb failed to load
-      if (backdrop.mainGate?.group) backdrop.mainGate.group.visible = true;
-      return;
-    }
-    physics.clearProceduralGateColliders();
-    registerWorldGlb(res);
-    mainGateGlbRoot = res.root;
-    if (backdrop.mainGate?.group) backdrop.mainGate.group.visible = false;
-    gateObstacles.length = 0;
-    markGlbLoaded('main-gate.glb');
-  });
+  // 1) Main Gate GLB — fallback stays hidden unless GLB resolves null or gate times out
+  const mainGatePromise = loadMainGateGlb()
+    .catch(() => null)
+    .then((res) => {
+      if (!res) {
+        if (backdrop.mainGate?.group) backdrop.mainGate.group.visible = true;
+        return null;
+      }
+      mainGateSettledOk = true;
+      physics.clearProceduralGateColliders();
+      registerWorldGlb(res);
+      mainGateGlbRoot = res.root;
+      if (backdrop.mainGate?.group) backdrop.mainGate.group.visible = false;
+      gateObstacles.length = 0;
+      markGlbLoaded('main-gate.glb');
+      return res;
+    })
+    .finally(() => settleGate('main-gate'));
 
-  void loadMainGateSurroundingsGlb().then((res) => {
-    if (!res) return;
-    registerWorldGlb(res);
-    markGlbLoaded('main-gate-surroundings.glb');
-  });
+  const surroundingsPromise = loadMainGateSurroundingsGlb()
+    .catch(() => null)
+    .then((res) => {
+      if (!res) return null;
+      registerWorldGlb(res);
+      markGlbLoaded('main-gate-surroundings.glb');
+      return res;
+    })
+    .finally(() => settleGate('main-gate-surroundings'));
 
-  void loadDianaChattarGlb().then((res) => {
-    if (!res) return;
-    registerWorldGlb(res);
-    markGlbLoaded('diana-chattar.glb');
-  });
+  const dianaPromise = loadDianaChattarGlb()
+    .catch(() => null)
+    .then((res) => {
+      if (!res) return null;
+      registerWorldGlb(res);
+      markGlbLoaded('diana-chattar.glb');
+      return res;
+    })
+    .finally(() => settleGate('diana-chattar'));
 
-  void loadMuralStructureGlb().then((res) => {
-    if (!res) return;
-    physics.clearProceduralMonumentColliders();
-    registerWorldGlb(res);
-    if (backdrop.muralMonument?.group) backdrop.muralMonument.group.visible = false;
-    monumentObstacles.length = 0;
-    muralGlbLoaded = true;
-    mural.setPortraitBaseY(WORLD_PLACEMENTS.muralStructure.portraitBaseY);
-    updateUI();
-    markGlbLoaded('mural-structure.glb');
-  });
+  const muralStructPromise = loadMuralStructureGlb()
+    .catch(() => null)
+    .then((res) => {
+      if (!res) {
+        if (backdrop.muralMonument?.group) backdrop.muralMonument.group.visible = true;
+        mural.setPortraitBaseY(2.12);
+        updateUI();
+        return null;
+      }
+      muralSettledOk = true;
+      physics.clearProceduralMonumentColliders();
+      registerWorldGlb(res);
+      if (backdrop.muralMonument?.group) backdrop.muralMonument.group.visible = false;
+      monumentObstacles.length = 0;
+      muralGlbLoaded = true;
+      // No-op when portraitBaseY is already 2.50 — preserves intact/rubble progress on late arrival
+      mural.setPortraitBaseY(WORLD_PLACEMENTS.muralStructure.portraitBaseY);
+      updateUI();
+      markGlbLoaded('mural-structure.glb');
+      return res;
+    })
+    .finally(() => settleGate('mural-structure'));
 
   // 2) Playable Excavator with BecoPhysicsController v2 (high-reach + anti-tip kinematic chassis)
-  void loadExcavatorGltf().then((gltf) => {
-    if (!gltf || !physics.world) return;
-    const p = WORLD_PLACEMENTS.excavator;
-    becoController = new BecoPhysicsController({
-      becoRoot: gltf.scene,
-      clips: gltf.animations,
-      rapier: physics.rapier,
-      world: physics.world,
-      startPos: new THREE.Vector3(p.x, p.y, p.z),
-      startYaw: p.yaw,
-      demolitionSystem: mural,
-      onBucketImpact: () => {
-        cameraShake = Math.min(0.32, cameraShake + 0.14);
-      },
-    });
-    scene.add(becoController.root);
-    markGlbLoaded('beco-excavator.glb');
-  });
-
-  // 3) Student Hero GLB + HeroPhysicsController + Weapon_Socket / Hand_R_Socket tools
-  void loadStudentHeroGltf().then((heroGltf) => {
-    if (!heroGltf || !physics.world) return;
-    enableToolShadows(heroGltf.scene);
-    scene.add(heroGltf.scene);
-    fallbackStudent.group.visible = false;
-
-    heroController = new HeroPhysicsController({
-      heroRoot: heroGltf.scene,
-      clips: heroGltf.animations,
-      rapier: physics.rapier,
-      world: physics.world,
-      startPos: new THREE.Vector3(player.x, player.y, player.z),
-      startYaw: player.yaw + Math.PI, // GLB faces +Z; camera forward is yaw+PI
-      demolitionSystem: mural,
-      onHammerImpact: () => {
-        cameraShake = Math.min(0.26, cameraShake + 0.10);
-      },
-    });
-    markGlbLoaded('student-hero.glb');
-
-    // Attach sledgehammer.glb directly to Weapon_Socket (two-handed IK-synced!)
-    void loadToolGltf('hammer').then((h) => {
-      if (!h || !heroController) return;
-      enableToolShadows(h.scene);
-      const holder = new THREE.Group();
-      holder.name = 'tool-hammer-weapon-socket';
-      holder.add(h.scene);
-      weaponHammer = holder;
-      heroController.attachWeaponMesh(holder, 'hammer');
-      syncHeroToolMeshes();
-      markGlbLoaded('sledgehammer.glb');
-    });
-
-    // Attach spray-can.glb directly to Hand_R_Socket (one-handed upright)
-    void loadToolGltf('spray').then((s) => {
-      if (!s || !heroController) return;
-      enableToolShadows(s.scene);
-      const holder = new THREE.Group();
-      holder.name = 'tool-spray-hand-socket';
-      s.scene.scale.setScalar(1.65);
-      s.scene.position.set(0, 0.04, 0.01);
-      s.scene.rotation.set(Math.PI * 0.5, 0, 0);
-      s.scene.traverse((c) => {
-        if (c instanceof THREE.Mesh && c.material instanceof THREE.MeshStandardMaterial) {
-          if (/FatCap|Orifice|Nozzle/i.test(c.name)) {
-            c.material.color.set(sprayColor);
-            sprayTintMats.push(c.material);
-          }
-        }
+  const excavatorPromise = loadExcavatorGltf()
+    .catch(() => null)
+    .then((gltf) => {
+      if (!gltf || !physics.world) return null;
+      const p = WORLD_PLACEMENTS.excavator;
+      becoController = new BecoPhysicsController({
+        becoRoot: gltf.scene,
+        clips: gltf.animations,
+        rapier: physics.rapier,
+        world: physics.world,
+        startPos: new THREE.Vector3(p.x, p.y, p.z),
+        startYaw: p.yaw,
+        demolitionSystem: mural,
+        onBucketImpact: () => {
+          cameraShake = Math.min(0.32, cameraShake + 0.14);
+        },
       });
-      holder.add(s.scene);
-      weaponSpray = holder;
-      heroController.attachWeaponMesh(holder, 'spray');
-      syncHeroToolMeshes();
-      markGlbLoaded('spray-can.glb');
-    });
+      scene.add(becoController.root);
+      markGlbLoaded('beco-excavator.glb');
+      return gltf;
+    })
+    .finally(() => settleGate('beco-excavator'));
 
-    // Attach concrete-breaker.glb directly to Weapon_Socket
-    void loadToolGltf('breaker').then((b) => {
-      if (!b || !heroController) return;
-      enableToolShadows(b.scene);
-      const holder = new THREE.Group();
-      holder.name = 'tool-breaker-weapon-socket';
-      b.scene.scale.setScalar(1.1);
-      b.scene.rotation.set(Math.PI * 0.52, 0, 0);
-      weaponBreakerInner = b.scene;
-      holder.add(b.scene);
-      weaponBreaker = holder;
-      heroController.attachWeaponMesh(holder, 'breaker');
-      syncHeroToolMeshes();
-      markGlbLoaded('concrete-breaker.glb');
-    });
+  // 3) Student Hero GLB + returned & tracked sledgehammer promise (spray/breaker load in background)
+  const heroAndHammerPromise = loadStudentHeroGltf()
+    .catch(() => null)
+    .then((heroGltf) => {
+      if (!heroGltf || !physics.world) {
+        fallbackStudent.group.visible = true;
+        settleGate('student-hero');
+        settleGate('sledgehammer');
+        return null;
+      }
+      heroSettledOk = true;
+      enableToolShadows(heroGltf.scene);
+      scene.add(heroGltf.scene);
+      fallbackStudent.group.visible = false;
 
-    syncHeroToolMeshes();
-  });
+      heroController = new HeroPhysicsController({
+        heroRoot: heroGltf.scene,
+        clips: heroGltf.animations,
+        rapier: physics.rapier,
+        world: physics.world,
+        startPos: new THREE.Vector3(player.x, player.y, player.z),
+        startYaw: player.yaw + Math.PI, // GLB faces +Z; camera forward is yaw+PI
+        demolitionSystem: mural,
+        onHammerImpact: () => {
+          cameraShake = Math.min(0.26, cameraShake + 0.10);
+        },
+      });
+      markGlbLoaded('student-hero.glb');
+      settleGate('student-hero');
+
+      // Attach sledgehammer.glb directly to Weapon_Socket (returned and tracked in the 7-asset gate)
+      const hammerPromise = loadToolGltf('hammer')
+        .catch(() => null)
+        .then((h) => {
+          if (!h || !heroController) return null;
+          enableToolShadows(h.scene);
+          const holder = new THREE.Group();
+          holder.name = 'tool-hammer-weapon-socket';
+          holder.add(h.scene);
+          weaponHammer = holder;
+          heroController.attachWeaponMesh(holder, 'hammer');
+          syncHeroToolMeshes();
+          markGlbLoaded('sledgehammer.glb');
+          return h;
+        })
+        .finally(() => settleGate('sledgehammer'));
+
+      // Background streaming: spray-can.glb (NOT part of boot gate)
+      void loadToolGltf('spray')
+        .catch(() => null)
+        .then((s) => {
+          if (!s || !heroController) return;
+          enableToolShadows(s.scene);
+          const holder = new THREE.Group();
+          holder.name = 'tool-spray-hand-socket';
+          s.scene.scale.setScalar(1.65);
+          s.scene.position.set(0, 0.04, 0.01);
+          s.scene.rotation.set(Math.PI * 0.5, 0, 0);
+          s.scene.traverse((c) => {
+            if (c instanceof THREE.Mesh && c.material instanceof THREE.MeshStandardMaterial) {
+              if (/FatCap|Orifice|Nozzle/i.test(c.name)) {
+                c.material.color.set(sprayColor);
+                sprayTintMats.push(c.material);
+              }
+            }
+          });
+          holder.add(s.scene);
+          weaponSpray = holder;
+          heroController.attachWeaponMesh(holder, 'spray');
+          syncHeroToolMeshes();
+          markGlbLoaded('spray-can.glb');
+        });
+
+      // Background streaming: concrete-breaker.glb (NOT part of boot gate)
+      void loadToolGltf('breaker')
+        .catch(() => null)
+        .then((b) => {
+          if (!b || !heroController) return;
+          enableToolShadows(b.scene);
+          const holder = new THREE.Group();
+          holder.name = 'tool-breaker-weapon-socket';
+          b.scene.scale.setScalar(1.1);
+          b.scene.rotation.set(Math.PI * 0.52, 0, 0);
+          weaponBreakerInner = b.scene;
+          holder.add(b.scene);
+          weaponBreaker = holder;
+          heroController.attachWeaponMesh(holder, 'breaker');
+          syncHeroToolMeshes();
+          markGlbLoaded('concrete-breaker.glb');
+        });
+
+      syncHeroToolMeshes();
+      return hammerPromise;
+    });
+  void Promise.all([
+    mainGatePromise,
+    surroundingsPromise,
+    dianaPromise,
+    muralStructPromise,
+    excavatorPromise,
+    heroAndHammerPromise,
+  ]);
 
   const keys: Record<string, boolean> = {};
   let isPointerDown = false;
@@ -856,6 +980,7 @@ async function boot(): Promise<void> {
   }
 
   window.addEventListener('keydown', (e) => {
+    if (!gateDismissed) return;
     keys[e.code] = true;
     void audio.unlockAndPreload();
     if (e.code === 'Space') {
@@ -881,7 +1006,7 @@ async function boot(): Promise<void> {
   });
 
   renderer.domElement.addEventListener('mousedown', (e) => {
-    if (e.button !== 0) return;
+    if (!gateDismissed || e.button !== 0) return;
     isPointerDown = true;
     lastMouseX = e.clientX;
     lastMouseY = e.clientY;
@@ -901,6 +1026,7 @@ async function boot(): Promise<void> {
     isDragging = false;
   });
   window.addEventListener('mousemove', (e) => {
+    if (!gateDismissed) return;
     if (document.pointerLockElement === renderer.domElement) {
       if (becoController?.active) {
         excavAimYaw -= e.movementX * 0.0032;
@@ -929,6 +1055,7 @@ async function boot(): Promise<void> {
   let lookLastX = 0;
   let lookLastY = 0;
   renderer.domElement.addEventListener('touchstart', (e) => {
+    if (!gateDismissed) return;
     void audio.unlockAndPreload();
     if (lookTouchId !== null || e.changedTouches.length === 0) return;
     const t = e.changedTouches[0];
@@ -937,7 +1064,7 @@ async function boot(): Promise<void> {
     lookLastY = t.clientY;
   }, { passive: true });
   renderer.domElement.addEventListener('touchmove', (e) => {
-    if (lookTouchId === null) return;
+    if (!gateDismissed || lookTouchId === null) return;
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
       if (t.identifier === lookTouchId) {
@@ -999,6 +1126,7 @@ async function boot(): Promise<void> {
   };
   if (joyZone) {
     joyZone.addEventListener('touchstart', (e) => {
+      if (!gateDismissed) return;
       e.preventDefault();
       if (joyTouchId !== null || e.changedTouches.length === 0) return;
       const t = e.changedTouches[0];
@@ -1006,6 +1134,7 @@ async function boot(): Promise<void> {
       updateJoystick(t.clientX, t.clientY);
     }, { passive: false });
     joyZone.addEventListener('touchmove', (e) => {
+      if (!gateDismissed) return;
       e.preventDefault();
       if (joyTouchId === null) return;
       for (let i = 0; i < e.changedTouches.length; i++) {
@@ -1030,15 +1159,17 @@ async function boot(): Promise<void> {
     el.addEventListener('touchstart', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (!gateDismissed) return;
       touched = true;
       onDown();
     }, { passive: false });
     if (onUp) {
-      el.addEventListener('touchend', () => onUp(), { passive: true });
+      el.addEventListener('touchend', () => { if (gateDismissed) onUp(); }, { passive: true });
       el.addEventListener('touchcancel', () => onUp(), { passive: true });
     }
     el.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (!gateDismissed) return;
       if (touched) {
         touched = false;
         return;
@@ -1092,9 +1223,16 @@ async function boot(): Promise<void> {
         const tip = becoController ? becoController.getBucketTipWorldPos(new THREE.Vector3()) : null;
         return {
           loadedGlbCount,
+          gateDismissed,
+          gateTimedOut,
+          settledGateCount: settledGate.size,
+          muralGlbLoaded,
           mainGateGlbVisible: Boolean(mainGateGlbRoot?.visible),
           fallbackGateVisible: Boolean(backdrop.mainGate?.group?.visible),
+          fallbackMuralVisible: Boolean(backdrop.muralMonument?.group?.visible),
+          fallbackStudentVisible: fallbackStudent.group.visible,
           heroActive: Boolean(heroController),
+          heroVisible: Boolean(heroController?.root.visible),
           weaponHammerAttached: Boolean(weaponHammer),
           weaponBreakerAttached: Boolean(weaponBreaker),
           weaponSprayAttached: Boolean(weaponSpray),
@@ -1433,6 +1571,48 @@ async function boot(): Promise<void> {
 
   updateUI();
   syncActionLabel();
+
+  // Wait for 7-asset boot gate (or 15s idle / 45s total timeout) before shader warm-up & start
+  await gatePromise;
+
+  // Position spawn camera before shader warm-up & first rendered frame
+  const startCamX = player.x + Math.sin(player.yaw) * 3.35 + Math.cos(player.yaw) * 0.62;
+  const startCamZ = player.z + Math.cos(player.yaw) * 3.35 - Math.sin(player.yaw) * 0.62;
+  const startCamY = player.y + Math.max(0.45, 2.05 - Math.sin(player.pitch) * 1.45);
+  smoothedCamPos.set(startCamX, startCamY, startCamZ);
+  camera.position.copy(smoothedCamPos);
+  camera.lookAt(
+    player.x - Math.sin(player.yaw) * 12,
+    player.y + 1.78 + Math.sin(player.pitch) * 10.5,
+    player.z - Math.cos(player.yaw) * 12
+  );
+
+  // Warm up shaders & first texture uploads behind the overlay (temporarily reveal hidden tools)
+  const warmupTools = [weaponHammer, weaponBreaker, weaponSpray] as (THREE.Object3D | null)[];
+  const prevVis = warmupTools.map((t) => (t ? t.visible : false));
+  for (const t of warmupTools) {
+    if (t) t.visible = true;
+  }
+  try {
+    if (typeof renderer.compileAsync === 'function') {
+      await renderer.compileAsync(scene, camera);
+    } else {
+      renderer.compile(scene, camera);
+    }
+  } catch {
+    renderer.compile(scene, camera);
+  }
+  composer.render();
+  composer.render();
+  warmupTools.forEach((t, i) => {
+    if (t) t.visible = prevVis[i];
+  });
+  syncHeroToolMeshes();
+
+  // Dismiss overlay & enable gameplay
+  gateDismissed = true;
+  if (loadingOverlay) loadingOverlay.classList.add('hidden');
+  prev = performance.now();
   loop(prev);
 }
 
