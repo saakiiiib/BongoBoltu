@@ -33,3 +33,9 @@ export const PHYSICS = {
   chunkRestitution: 0.14,
   chunkFriction: 0.88
 };
+
+// Excavator aim pitch limits shared by camera, input clamps, and BecoPhysicsController.
+// Upper limit 1.0 rad keeps forward reach >= 5.53 m (past the measured 5.505 m plinth stand-off)
+// while raising Bucket_Tip_Socket to ~9.63 m from the Step 2/3 stop.
+export const EXCAV_PITCH_MIN = -0.4;
+export const EXCAV_PITCH_MAX = 1.0;

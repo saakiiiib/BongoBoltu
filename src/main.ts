@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { MAIN_GATE, MURAL } from './config';
+import { EXCAV_PITCH_MAX, EXCAV_PITCH_MIN, MAIN_GATE, MURAL } from './config';
 import { RapierPhysicsWorld } from './physics/rapierWorld';
 import { HeroPhysicsController } from './physics/heroPhysicsController';
 import { BecoPhysicsController } from './physics/becoPhysicsController';
@@ -294,7 +294,7 @@ async function boot(): Promise<void> {
   let swingCount = 0;
   let jumpQueued = false;
 
-  // Excavator interactive aim state (mouse look rotates Turret 360°, lifts Boom up to +76° -> 11.1 m mural top!)
+  // Excavator interactive aim state (mouse look rotates Turret 360°, clamps pitch via config)
   let excavAimYaw = WORLD_PLACEMENTS.excavator.yaw;
   let excavAimPitch = 0.25;
   let excavAttackIdx = 0;
@@ -775,7 +775,7 @@ async function boot(): Promise<void> {
       if (held !== null) physics.releaseChunk(held);
       becoController.active = true;
       excavAimYaw = becoController.yaw + becoController.hydraulics.turretYaw;
-      excavAimPitch = THREE.MathUtils.clamp(excavAimPitch, -0.4, 1.35);
+      excavAimPitch = THREE.MathUtils.clamp(excavAimPitch, EXCAV_PITCH_MIN, EXCAV_PITCH_MAX);
       if (heroController) heroController.root.visible = false;
       fallbackStudent.group.visible = false;
       uiTool.textContent = 'Excavator (E)';
@@ -1030,7 +1030,7 @@ async function boot(): Promise<void> {
     if (document.pointerLockElement === renderer.domElement) {
       if (becoController?.active) {
         excavAimYaw -= e.movementX * 0.0032;
-        excavAimPitch = THREE.MathUtils.clamp(excavAimPitch - e.movementY * 0.003, -0.4, 1.35);
+        excavAimPitch = THREE.MathUtils.clamp(excavAimPitch - e.movementY * 0.003, EXCAV_PITCH_MIN, EXCAV_PITCH_MAX);
       } else {
         player.yaw -= e.movementX * 0.0024;
         player.pitch = Math.max(-0.62, Math.min(0.85, player.pitch - e.movementY * 0.0022));
@@ -1042,7 +1042,7 @@ async function boot(): Promise<void> {
       lastMouseY = e.clientY;
       if (becoController?.active) {
         excavAimYaw -= dx * 0.0055;
-        excavAimPitch = THREE.MathUtils.clamp(excavAimPitch - dy * 0.005, -0.4, 1.35);
+        excavAimPitch = THREE.MathUtils.clamp(excavAimPitch - dy * 0.005, EXCAV_PITCH_MIN, EXCAV_PITCH_MAX);
       } else {
         player.yaw -= dx * 0.004;
         player.pitch = Math.max(-0.62, Math.min(0.85, player.pitch - dy * 0.0035));
@@ -1074,7 +1074,7 @@ async function boot(): Promise<void> {
         lookLastY = t.clientY;
         if (becoController?.active) {
           excavAimYaw -= dx * 0.006;
-          excavAimPitch = THREE.MathUtils.clamp(excavAimPitch - dy * 0.0055, -0.4, 1.35);
+          excavAimPitch = THREE.MathUtils.clamp(excavAimPitch - dy * 0.0055, EXCAV_PITCH_MIN, EXCAV_PITCH_MAX);
         } else {
           player.yaw -= dx * 0.0048;
           player.pitch = Math.max(-0.62, Math.min(0.85, player.pitch - dy * 0.0042));
@@ -1215,7 +1215,7 @@ async function boot(): Promise<void> {
       toggleExcavator: () => toggleExcavator(),
       setExcavAim: (yaw: number, pitch: number) => {
         excavAimYaw = yaw;
-        excavAimPitch = THREE.MathUtils.clamp(pitch, -0.4, 1.35);
+        excavAimPitch = THREE.MathUtils.clamp(pitch, EXCAV_PITCH_MIN, EXCAV_PITCH_MAX);
       },
       excavSmash: () => triggerExcavatorSmash(),
       spray: () => trySprayAtCrosshair(),
@@ -1293,8 +1293,8 @@ async function boot(): Promise<void> {
 
     // ---- Excavator driving + full-range high-reach hydraulic demolition ----
     if (becoController && becoController.active) {
-      if (keys['ArrowUp']) excavAimPitch = THREE.MathUtils.clamp(excavAimPitch + 1.15 * dt, -0.4, 1.35);
-      if (keys['ArrowDown']) excavAimPitch = THREE.MathUtils.clamp(excavAimPitch - 1.15 * dt, -0.4, 1.35);
+      if (keys['ArrowUp']) excavAimPitch = THREE.MathUtils.clamp(excavAimPitch + 1.15 * dt, EXCAV_PITCH_MIN, EXCAV_PITCH_MAX);
+      if (keys['ArrowDown']) excavAimPitch = THREE.MathUtils.clamp(excavAimPitch - 1.15 * dt, EXCAV_PITCH_MIN, EXCAV_PITCH_MAX);
       const turretKey = (keys['KeyQ'] ? 1 : 0) - (keys['KeyZ'] ? 1 : 0);
       if (turretKey !== 0) excavAimYaw += turretKey * 1.1 * dt;
 
@@ -1332,7 +1332,7 @@ async function boot(): Promise<void> {
       const backDist = 12.2;
       const backX = bp.x - Math.sin(excavAimYaw) * backDist;
       const backZ = bp.z - Math.cos(excavAimYaw) * backDist;
-      const camY = Math.max(3.2, 6.2 - Math.sin(Math.min(1.0, excavAimPitch)) * 2.2);
+      const camY = Math.max(3.2, 6.2 - Math.sin(Math.min(EXCAV_PITCH_MAX, excavAimPitch)) * 2.2);
       const lookY = Math.max(2.5, 4.4 + excavAimPitch * 5.2);
       const camAlpha = 1 - Math.exp(-9 * dt);
       smoothedCamPos.lerp(tmpVec.set(backX, camY, backZ), camAlpha);

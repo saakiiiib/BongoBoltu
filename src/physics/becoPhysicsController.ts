@@ -8,6 +8,7 @@
 import * as THREE from 'three';
 import type RAPIER_NS from '@dimforge/rapier3d-compat';
 import type { DemolitionSystemLike } from './heroPhysicsController';
+import { EXCAV_PITCH_MAX, EXCAV_PITCH_MIN } from '../config';
 import {
   COLLISION_GROUP_EXCAVATOR,
   COLLISION_GROUP_WORLD,
@@ -51,6 +52,12 @@ export class BecoPhysicsController {
   public readonly boomBone: THREE.Object3D | undefined;
   public readonly stickBone: THREE.Object3D | undefined;
   public readonly bucketBone: THREE.Object3D | undefined;
+  public readonly cylinderPairs: {
+    barrel: THREE.Object3D | undefined;
+    rod: THREE.Object3D | undefined;
+    barrelRest: THREE.Quaternion;
+    rodRest: THREE.Quaternion;
+  }[];
 
   public active = false;
   public yaw: number;
@@ -82,7 +89,8 @@ export class BecoPhysicsController {
     boomMin: THREE.MathUtils.degToRad(-22),
     boomMax: THREE.MathUtils.degToRad(76),
     stickMin: THREE.MathUtils.degToRad(-95),
-    stickMax: THREE.MathUtils.degToRad(48),
+    // Stick rests folded 113.4° against Boom; +90° extends it to a 23.4° bend without hyperextending
+    stickMax: THREE.MathUtils.degToRad(90),
     bucketMin: THREE.MathUtils.degToRad(-65),
     bucketMax: THREE.MathUtils.degToRad(90),
   };
@@ -115,6 +123,10 @@ export class BecoPhysicsController {
   private readonly demolitionSystem: DemolitionSystemLike | null;
   private readonly onBucketImpact: ((ev: BecoBucketImpactEvent) => void) | null;
   private readonly _qTmp = new THREE.Quaternion();
+  private readonly _qParent = new THREE.Quaternion();
+  private readonly _qDelta = new THREE.Quaternion();
+  private readonly _pBar = new THREE.Vector3();
+  private readonly _pRod = new THREE.Vector3();
   private readonly _axisX = new THREE.Vector3(1, 0, 0);
   private readonly _axisY = new THREE.Vector3(0, 1, 0);
 
@@ -145,6 +157,18 @@ export class BecoPhysicsController {
     this.boomBone = opts.becoRoot.getObjectByName('Boom');
     this.stickBone = opts.becoRoot.getObjectByName('Stick');
     this.bucketBone = opts.becoRoot.getObjectByName('Bucket');
+
+    const cylNames = ['BoomCyl', 'StickCyl', 'BucketCyl'] as const;
+    this.cylinderPairs = cylNames.map((base) => {
+      const barrel = opts.becoRoot.getObjectByName(`${base}_Barrel`);
+      const rod = opts.becoRoot.getObjectByName(`${base}_Rod`);
+      return {
+        barrel,
+        rod,
+        barrelRest: barrel ? barrel.quaternion.clone() : new THREE.Quaternion(),
+        rodRest: rod ? rod.quaternion.clone() : new THREE.Quaternion(),
+      };
+    });
 
     this._restQuats = {
       turret: this.turretBone ? this.turretBone.quaternion.clone() : new THREE.Quaternion(),
@@ -262,7 +286,8 @@ export class BecoPhysicsController {
     if (this.hitStopTimer > 0) {
       this.hitStopTimer = Math.max(0, this.hitStopTimer - safeDt);
       this._updateShake(safeDt);
-      this.mixer.update(safeDt * 0.08);
+      // Skip BOTH mixer.update and bone overrides during hit-stop so the pose holds exactly
+      // without accumulating quaternion multiplies onto a stale frame.
       return;
     }
 
@@ -331,12 +356,14 @@ export class BecoPhysicsController {
     }
 
     if (typeof input.aimPitch === 'number' && !input.boomInput && !input.stickInput) {
-      // Verified against beco-excavator.glb FK bind pose (Boom q=+51° forward):
-      // Negative X rotation lifts Boom UP, extends Stick UP, and tilts Bucket UP to reach 10.6–11.2m mural top!
-      const elev = THREE.MathUtils.clamp(input.aimPitch, -0.4, 1.35);
-      const targetBoom = THREE.MathUtils.clamp(elev * 0.62, lim.boomMin, lim.boomMax);
-      const targetStick = THREE.MathUtils.clamp(elev * 1.15, -0.55, 1.55);
-      const targetBucket = THREE.MathUtils.clamp(elev * 0.65, -0.55, 1.35);
+      // Verified against beco-excavator.glb FK & Rapier Step 2/3 plinth stand-off (5.505 m, y=0.44 m):
+      // Negative X rotation lifts Boom to +24°, opens Stick to +90°, and tilts Bucket to +55°,
+      // keeping forward reach >= 5.53 m through EXCAV_PITCH_MAX (1.0) and reaching 9.63 m height.
+      const elev = THREE.MathUtils.clamp(input.aimPitch, EXCAV_PITCH_MIN, EXCAV_PITCH_MAX);
+      const u = (elev - EXCAV_PITCH_MIN) / (EXCAV_PITCH_MAX - EXCAV_PITCH_MIN);
+      const targetBoom = THREE.MathUtils.clamp(THREE.MathUtils.degToRad(-20 + u * 44), lim.boomMin, lim.boomMax);
+      const targetStick = THREE.MathUtils.clamp(THREE.MathUtils.degToRad(-28 + u * 118), lim.stickMin, lim.stickMax);
+      const targetBucket = THREE.MathUtils.clamp(THREE.MathUtils.degToRad(-20 + u * 75), lim.bucketMin, lim.bucketMax);
       const rate = Math.min(1, 5.2 * dt);
       h.boomLift = THREE.MathUtils.lerp(h.boomLift, targetBoom, rate);
       h.stickExt = THREE.MathUtils.lerp(h.stickExt, targetStick, rate);
@@ -352,9 +379,9 @@ export class BecoPhysicsController {
     }
 
     if (this.turretBone) {
+      // Always base Turret_Swing on rest quat so attack clips never roll/pitch the cab
       this._qTmp.setFromAxisAngle(this._axisY, h.turretYaw);
-      if (this.attack.active) this.turretBone.quaternion.multiply(this._qTmp);
-      else this.turretBone.quaternion.copy(this._restQuats.turret).multiply(this._qTmp);
+      this.turretBone.quaternion.copy(this._restQuats.turret).multiply(this._qTmp);
     }
     if (this.boomBone) {
       this._qTmp.setFromAxisAngle(this._axisX, -h.boomLift);
@@ -371,6 +398,34 @@ export class BecoPhysicsController {
       if (this.attack.active) this.bucketBone.quaternion.multiply(this._qTmp);
       else this.bucketBone.quaternion.copy(this._restQuats.bucket).multiply(this._qTmp);
     }
+
+    // Keep all 3 hydraulic cylinder barrel/rod pairs coaxially aligned across every pitch & clip
+    this.root.updateMatrixWorld(true);
+    for (const pair of this.cylinderPairs) {
+      if (!pair.barrel || !pair.rod) continue;
+      pair.barrel.getWorldPosition(this._pBar);
+      pair.rod.getWorldPosition(this._pRod);
+      this._aimBoneYAt(pair.barrel, pair.barrelRest, this._pBar, this._pRod);
+      this._aimBoneYAt(pair.rod, pair.rodRest, this._pRod, this._pBar);
+    }
+  }
+
+  private _aimBoneYAt(
+    bone: THREE.Object3D,
+    restQuat: THREE.Quaternion,
+    originWorld: THREE.Vector3,
+    targetWorld: THREE.Vector3
+  ): void {
+    if (!bone.parent) return;
+    _v2.subVectors(targetWorld, originWorld);
+    if (_v2.lengthSq() < 1e-6) return;
+    _v2.normalize();
+    bone.parent.getWorldQuaternion(this._qParent);
+    _v2.applyQuaternion(this._qParent.invert());
+    _v3.copy(this._axisY).applyQuaternion(restQuat);
+    this._qDelta.setFromUnitVectors(_v3, _v2);
+    bone.quaternion.copy(this._qDelta).multiply(restQuat);
+    bone.updateMatrixWorld(true);
   }
 
   private _updateBucketSweep(dt: number, hitTargets: THREE.Object3D[]): void {
