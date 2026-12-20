@@ -147,7 +147,7 @@ async function boot(): Promise<void> {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 0.65;
+  renderer.toneMappingExposure = 0.85;
   document.body.appendChild(renderer.domElement);
 
   // Warm afternoon sun illuminating East-facing Main Gate and mural portrait front
@@ -159,7 +159,7 @@ async function boot(): Promise<void> {
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envRT = pmrem.fromScene(envScene, 0.04);
   scene.environment = envRT.texture;
-  scene.environmentIntensity = 0.14; // strictly <= 0.15
+  scene.environmentIntensity = 0.22; // lifted midtone ambient (clamped LDR sky PMREM)
   pmrem.dispose();
 
   // Live visible clamped sky dome (follows camera horizontally inside far clip)
@@ -188,9 +188,9 @@ async function boot(): Promise<void> {
   }
   window.addEventListener('resize', resizeAll);
 
-  // Strictly capped outdoor daylight rig: sun <= 1.0, hemi <= 0.3, env <= 0.15
-  scene.add(new THREE.HemisphereLight(0x6fa8dc, 0x24301d, 0.28));
-  const sun = new THREE.DirectionalLight(0xffe8c2, 0.95);
+  // Balanced outdoor daylight rig (lifted midtones, no Bloom/SSAO/Sky.js)
+  scene.add(new THREE.HemisphereLight(0x6fa8dc, 0x24301d, 0.45));
+  const sun = new THREE.DirectionalLight(0xffe8c2, 1.15);
   sun.position.set(284 + sunDir.x * 95, sunDir.y * 95, -60 + sunDir.z * 95);
   sun.castShadow = true;
   sun.shadow.mapSize.set(isTouchLike ? 1024 : 2048, isTouchLike ? 1024 : 2048);

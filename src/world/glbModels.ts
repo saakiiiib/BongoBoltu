@@ -93,10 +93,10 @@ function tuneGlbMeshes(
         }
         // Tame daytime emissive fixtures so nothing glows washed-out white without bloom
         if (m.emissiveIntensity > 1.0) m.emissiveIntensity = 0.75;
-        // Slightly deepen road/asphalt/lawn/ground albedo for rich natural daylight contrast
-        if (/Asphalt|Road|Shoulder|Ground|Grass|Lawn|Walkway|Dropoff/i.test(obj.name) && !m.userData._darkened) {
-          m.color.multiplyScalar(0.72);
-          m.userData._darkened = true;
+        // Restore natural ground/road albedo (lifted ~1.4x from prior 0.72x multiply)
+        if (/Asphalt|Road|Shoulder|Ground|Grass|Lawn|Walkway|Dropoff/i.test(obj.name) && !m.userData._lifted) {
+          m.color.multiplyScalar(1.0);
+          m.userData._lifted = true;
         }
       }
     }
