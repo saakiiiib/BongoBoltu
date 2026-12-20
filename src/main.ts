@@ -1191,8 +1191,12 @@ async function boot(): Promise<void> {
   bindBtn(document.getElementById('btn-reset'), resetAll);
   bindBtn(btnMute, toggleMute);
 
+  let debugDrive: { throttle: number; steer: number; remaining: number } | null = null;
+
   // Inspection hook enabled only with `?debug=1`
   if (new URLSearchParams(window.location.search).has('debug')) {
+    const quatArr = (o: THREE.Object3D | undefined): [number, number, number, number] | null =>
+      o ? [+o.quaternion.x.toFixed(5), +o.quaternion.y.toFixed(5), +o.quaternion.z.toFixed(5), +o.quaternion.w.toFixed(5)] : null;
     (window as unknown as Record<string, unknown>).__bbDebug = {
       teleport: (x: number, z: number, yaw: number, pitch = 0.08, y?: number) => {
         const ty = y ?? (muralGlbLoaded ? getGroundHeightAt(x, z) : 0);
@@ -1218,9 +1222,49 @@ async function boot(): Promise<void> {
         excavAimPitch = THREE.MathUtils.clamp(pitch, EXCAV_PITCH_MIN, EXCAV_PITCH_MAX);
       },
       excavSmash: () => triggerExcavatorSmash(),
+      drive: (throttle: number, steer: number, seconds: number) => {
+        debugDrive = {
+          throttle: THREE.MathUtils.clamp(throttle, -1, 1),
+          steer: THREE.MathUtils.clamp(steer, -1, 1),
+          remaining: Math.max(0, seconds),
+        };
+        return true;
+      },
+      collapse: (targetCount: number) => {
+        const startIntact = mural.intactCount;
+        const right = new THREE.Vector3(1, 0, 0).applyAxisAngle(worldUp, MURAL.yaw);
+        const baseY = mural.hitPlane.position.y - MURAL.portraitH * 0.5;
+        let broken = 0;
+        let collapsed = 0;
+        const pt = new THREE.Vector3();
+        for (let r = 0; r < MURAL.rows && startIntact - mural.intactCount < targetCount; r += 2) {
+          for (let c = 0; c < MURAL.cols && startIntact - mural.intactCount < targetCount; c += 2) {
+            if (!mural.intact[r * MURAL.cols + c]) continue;
+            const lx = -MURAL.portraitW * 0.5 + (c + 0.5) * mural.blkW;
+            const py = baseY + (r + 0.5) * mural.blkH;
+            pt.set(MURAL.frontX, py, MURAL.frontZ).addScaledVector(right, lx);
+            const res = mural.shatterAt(pt, 0.72, 1.45);
+            broken += res.broken;
+            collapsed += res.collapsed;
+          }
+        }
+        updateUI();
+        return { broken, collapsed, intact: mural.intactCount, chunks: physics.getChunkStats() };
+      },
+      getFreezeLog: () => physics.freezeLog.map((e) => ({ ...e })),
       spray: () => trySprayAtCrosshair(),
       getState: () => {
         const tip = becoController ? becoController.getBucketTipWorldPos(new THREE.Vector3()) : null;
+        let turretWorldPitchDeg: number | null = null;
+        let turretWorldRollDeg: number | null = null;
+        if (becoController?.turretBone) {
+          becoController.root.updateMatrixWorld(true);
+          const tq = new THREE.Quaternion();
+          becoController.turretBone.getWorldQuaternion(tq);
+          const te = new THREE.Euler().setFromQuaternion(tq, 'YXZ');
+          turretWorldPitchDeg = +THREE.MathUtils.radToDeg(te.x).toFixed(3);
+          turretWorldRollDeg = +THREE.MathUtils.radToDeg(te.z).toFixed(3);
+        }
         return {
           loadedGlbCount,
           gateDismissed,
@@ -1236,8 +1280,15 @@ async function boot(): Promise<void> {
           weaponHammerAttached: Boolean(weaponHammer),
           weaponBreakerAttached: Boolean(weaponBreaker),
           weaponSprayAttached: Boolean(weaponSpray),
+          heroToolParents: {
+            hammer: weaponHammer?.parent?.name ?? null,
+            breaker: weaponBreaker?.parent?.name ?? null,
+            spray: weaponSpray?.parent?.name ?? null,
+          },
           intact: mural.intactCount,
           liveHitTargets: mural.getHitTargets().length,
+          chunks: physics.getChunkStats(),
+          freezeLog: physics.freezeLog.slice(-64),
           player: { ...player },
           heroRotDeg: heroController ? +THREE.MathUtils.radToDeg(heroController.root.rotation.x).toFixed(2) : 0,
           beco: becoController
@@ -1249,10 +1300,24 @@ async function boot(): Promise<void> {
                   +becoController.root.position.z.toFixed(2),
                 ],
                 chassisPitchDeg: +THREE.MathUtils.radToDeg(becoController.chassisPitchRock).toFixed(2),
+                turretWorldPitchDeg,
+                turretWorldRollDeg,
                 boomLiftDeg: +THREE.MathUtils.radToDeg(becoController.hydraulics.boomLift).toFixed(1),
                 stickExtDeg: +THREE.MathUtils.radToDeg(becoController.hydraulics.stickExt).toFixed(1),
                 bucketCurlDeg: +THREE.MathUtils.radToDeg(becoController.hydraulics.bucketCurl).toFixed(1),
                 bucketTip: tip ? [+tip.x.toFixed(2), +tip.y.toFixed(2), +tip.z.toFixed(2)] : null,
+                boneQuats: {
+                  turret: quatArr(becoController.turretBone),
+                  boom: quatArr(becoController.boomBone),
+                  stick: quatArr(becoController.stickBone),
+                  bucket: quatArr(becoController.bucketBone),
+                  boomCylBarrel: quatArr(becoController.cylinderPairs[0]?.barrel),
+                  boomCylRod: quatArr(becoController.cylinderPairs[0]?.rod),
+                  stickCylBarrel: quatArr(becoController.cylinderPairs[1]?.barrel),
+                  stickCylRod: quatArr(becoController.cylinderPairs[1]?.rod),
+                  bucketCylBarrel: quatArr(becoController.cylinderPairs[2]?.barrel),
+                  bucketCylRod: quatArr(becoController.cylinderPairs[2]?.rod),
+                },
               }
             : null,
         };
@@ -1285,8 +1350,14 @@ async function boot(): Promise<void> {
       }
     }
 
-    const fwd = THREE.MathUtils.clamp((keys['KeyW'] ? 1 : 0) - (keys['KeyS'] ? 1 : 0) + joyVec.y, -1, 1);
-    const side = THREE.MathUtils.clamp((keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0) + joyVec.x, -1, 1);
+    let fwd = THREE.MathUtils.clamp((keys['KeyW'] ? 1 : 0) - (keys['KeyS'] ? 1 : 0) + joyVec.y, -1, 1);
+    let side = THREE.MathUtils.clamp((keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0) + joyVec.x, -1, 1);
+    if (debugDrive) {
+      fwd = debugDrive.throttle;
+      side = debugDrive.steer;
+      debugDrive.remaining -= dt;
+      if (debugDrive.remaining <= 0) debugDrive = null;
+    }
     const sprinting = Boolean(keys['ShiftLeft'] || keys['ShiftRight'] || joyVec.sprint);
     const holdingPrimary = isPointerDown || isTouchActionDown;
     const muralHitTargets = mural.getHitTargets();
