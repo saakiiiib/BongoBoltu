@@ -850,9 +850,9 @@ async function boot(): Promise<void> {
 
   function executeBreakerPulse(): void {
     raycaster.setFromCamera(centerNdc, camera);
-    const hits = raycaster.intersectObject(mural.hitPlane);
-    if (hits.length > 0 && hits[0].distance < 9.5) {
-      const hitPt = hits[0].point;
+    const hit = mural.raycastIntactBlock(raycaster, 9.5);
+    if (hit) {
+      const hitPt = hit.point;
       const res = mural.applyImpact({
         tool: 'breaker',
         point: hitPt,
@@ -883,8 +883,8 @@ async function boot(): Promise<void> {
     raycaster.setFromCamera(centerNdc, camera);
     const cap = caps[capIdx];
 
-    const muralHit = raycaster.intersectObject(mural.hitPlane)[0];
-    const muralDist = muralHit && muralHit.distance < 10.5 ? muralHit.distance : Infinity;
+    const muralHit = mural.raycastIntactBlock(raycaster, 10.5);
+    const muralDist = muralHit ? muralHit.distance : Infinity;
 
     let groundDist = Infinity;
     let groundPoint: THREE.Vector3 | null = null;
@@ -972,11 +972,11 @@ async function boot(): Promise<void> {
       } else {
         fallbackStudent.triggerSwing(() => {
           raycaster.setFromCamera(centerNdc, camera);
-          const hits = raycaster.intersectObject(mural.hitPlane);
-          if (hits.length > 0 && hits[0].distance < 10.2) {
+          const hit = mural.raycastIntactBlock(raycaster, 10.2);
+          if (hit) {
             mural.applyImpact({
               tool: 'hammer',
-              point: hits[0].point,
+              point: hit.point,
               normal: muralOutNormal.clone(),
               force: heavy ? 140 : 95,
               heavy,

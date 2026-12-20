@@ -380,18 +380,38 @@ export class BecoPhysicsController {
       this._qTmp.setFromAxisAngle(this._axisY, h.turretYaw);
       this.turretBone.quaternion.copy(this._restQuats.turret).multiply(this._qTmp);
     }
+
+    // During an attack, modulate boom/stick/bucket with a smooth retraction envelope so the
+    // animated swing crosses z = 3.835..4.10 m cleanly instead of overshooting behind the mural.
+    let effBoom = h.boomLift;
+    let effStick = h.stickExt;
+    let effBucket = h.bucketCurl;
+    if (this.attack.active) {
+      const nextT = Math.min(1, (this.attack.elapsed + dt) / Math.max(0.01, this.attack.duration));
+      const bell = Math.sin(THREE.MathUtils.clamp((nextT - 0.08) / 0.86, 0, 1) * Math.PI);
+      const env =
+        this.attack.type === 'high_rip'
+          ? { b: 48, s: 46, k: 20 }
+          : this.attack.type === 'scoop'
+            ? { b: 8, s: 20, k: 0 }
+            : { b: 32, s: 62, k: 20 };
+      effBoom = THREE.MathUtils.clamp(effBoom + bell * THREE.MathUtils.degToRad(env.b), lim.boomMin, lim.boomMax);
+      effStick = THREE.MathUtils.clamp(effStick - bell * THREE.MathUtils.degToRad(env.s), lim.stickMin, lim.stickMax);
+      effBucket = THREE.MathUtils.clamp(effBucket - bell * THREE.MathUtils.degToRad(env.k), lim.bucketMin, lim.bucketMax);
+    }
+
     if (this.boomBone) {
-      this._qTmp.setFromAxisAngle(this._axisX, -h.boomLift);
+      this._qTmp.setFromAxisAngle(this._axisX, -effBoom);
       if (this.attack.active) this.boomBone.quaternion.multiply(this._qTmp);
       else this.boomBone.quaternion.copy(this._restQuats.boom).multiply(this._qTmp);
     }
     if (this.stickBone) {
-      this._qTmp.setFromAxisAngle(this._axisX, -h.stickExt);
+      this._qTmp.setFromAxisAngle(this._axisX, -effStick);
       if (this.attack.active) this.stickBone.quaternion.multiply(this._qTmp);
       else this.stickBone.quaternion.copy(this._restQuats.stick).multiply(this._qTmp);
     }
     if (this.bucketBone) {
-      this._qTmp.setFromAxisAngle(this._axisX, -h.bucketCurl);
+      this._qTmp.setFromAxisAngle(this._axisX, -effBucket);
       if (this.attack.active) this.bucketBone.quaternion.multiply(this._qTmp);
       else this.bucketBone.quaternion.copy(this._restQuats.bucket).multiply(this._qTmp);
     }
@@ -432,7 +452,7 @@ export class BecoPhysicsController {
       this.attack.elapsed += dt;
     }
     const t = this.attack.active ? this.attack.elapsed / Math.max(0.01, this.attack.duration) : 0.5;
-    const inCannedWindow = !this.attack.active || (t >= 0.3 && t <= 0.76);
+    const inCannedWindow = !this.attack.active || (t >= 0.15 && t <= 0.85);
 
     const maxHits = this.attack.type === 'high_rip' ? 2 : 1;
     const hitCapReached = this.attack.active && this.attack.hitsThisAttack >= maxHits;

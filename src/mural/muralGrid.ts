@@ -448,6 +448,22 @@ export class MuralDestructionGrid {
     this.reset();
   }
 
+  isIntactAtUV(uv: THREE.Vector2): boolean {
+    const c = Math.max(0, Math.min(this.cols - 1, Math.floor(uv.x * this.cols)));
+    const r = Math.max(0, Math.min(this.rows - 1, Math.floor(uv.y * this.rows)));
+    return this.intact[r * this.cols + c] === 1;
+  }
+
+  /** Raycast against intact blocks only (rays pass cleanly through punched holes) */
+  raycastIntactBlock(raycaster: THREE.Raycaster, maxDist: number): THREE.Intersection | null {
+    this.hitPlane.updateMatrixWorld(true);
+    const hits = raycaster.intersectObject(this.hitPlane);
+    if (hits.length === 0) return null;
+    const hit = hits[0];
+    if (hit.distance > maxDist || !hit.uv) return null;
+    return this.isIntactAtUV(hit.uv) ? hit : null;
+  }
+
   getOutNormal(): THREE.Vector3 {
     return new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), MURAL.yaw);
   }
