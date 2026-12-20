@@ -1,10 +1,7 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { SSAOPass } from 'three/examples/jsm/postprocessing/SSAOPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { MAIN_GATE, MURAL } from './config';
 import { RapierPhysicsWorld } from './physics/rapierWorld';
 import { buildCampusBackdrop } from './world/campusBackdrop';
@@ -63,32 +60,85 @@ function pointInExpandedPolygon(x: number, z: number, poly: [number, number][], 
   return false;
 }
 
-/** Crisp clear Kushtia sky — deeper blue, controlled horizon brightness (no white blowout) */
-function configureSky(sky: Sky, sunDir: THREE.Vector3): void {
-  const uniforms = sky.material.uniforms as Record<string, { value: unknown }>;
-  uniforms['turbidity'].value = 2.8;
-  uniforms['rayleigh'].value = 1.05;
-  uniforms['mieCoefficient'].value = 0.0025;
-  uniforms['mieDirectionalG'].value = 0.78;
-  uniforms['sunPosition'].value = sunDir.clone().multiplyScalar(1000);
-  if ('cloudCoverage' in uniforms) uniforms['cloudCoverage'].value = 0.28;
-  if ('cloudDensity' in uniforms) uniforms['cloudDensity'].value = 0.32;
-  if ('showSunDisc' in uniforms) uniforms['showSunDisc'].value = 1;
+/**
+ * Controlled LDR gradient sky dome (strictly clamped <= 1.0 linear radiance).
+ * Replaces Three.js Sky.js whose 60,000-nit solar disc blew out PMREM & tone mapping.
+ */
+function createGradientSkyDome(sunDir: THREE.Vector3, radius: number): THREE.Mesh {
+  const geo = new THREE.SphereGeometry(radius, 32, 20);
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uZenith: { value: new THREE.Color(0x1f4f8c) },
+      uMid: { value: new THREE.Color(0x3f78b8) },
+      uHorizon: { value: new THREE.Color(0x88b0d8) },
+      uGround: { value: new THREE.Color(0x22301b) },
+      uSunDir: { value: sunDir.clone().normalize() },
+      uSunTint: { value: new THREE.Color(0xffdfa8) },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uZenith;
+      uniform vec3 uMid;
+      uniform vec3 uHorizon;
+      uniform vec3 uGround;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunTint;
+      varying vec3 vDir;
+      void main() {
+        vec3 d = normalize(vDir);
+        float h = d.y;
+        vec3 col;
+        if (h >= 0.0) {
+          vec3 lowMix = mix(uHorizon, uMid, smoothstep(0.0, 0.28, h));
+          col = mix(lowMix, uZenith, smoothstep(0.24, 0.85, h));
+          // Soft bounded sun glow (never exceeds 1.0)
+          float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
+          col += uSunTint * pow(sunDot, 48.0) * 0.28;
+          col += uSunTint * smoothstep(0.997, 0.9994, sunDot) * 0.35;
+        } else {
+          col = mix(uHorizon * 0.72, uGround, smoothstep(0.0, -0.22, h));
+        }
+        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(0.95)), 1.0);
+      }
+    `,
+  });
+  return new THREE.Mesh(geo, mat);
 }
 
 async function boot(): Promise<void> {
   const mapData = await fetch('data/corridor-map.json').then((r) => r.json());
   const walkablePoly: [number, number][] = mapData.walkableBounds.polygonXZ;
 
-  const isTouchLike = window.matchMedia('(hover: none), (pointer: coarse)').matches || window.innerWidth <= 900;
+  const isNarrowOrTouch = () =>
+    window.innerWidth <= 900 ||
+    window.innerHeight > window.innerWidth ||
+    window.matchMedia('(hover: none), (pointer: coarse)').matches ||
+    'ontouchstart' in window ||
+    navigator.maxTouchPoints > 0;
+
+  const syncTouchClass = () => {
+    document.body.classList.toggle('touch-mode', isNarrowOrTouch());
+  };
+  syncTouchClass();
+
+  const isTouchLike = isNarrowOrTouch();
   const maxDpr = Math.min(window.devicePixelRatio || 1, isTouchLike ? 1.25 : 1.5);
   let curDpr = maxDpr;
   const minDpr = isTouchLike ? 0.75 : 0.9;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x8db6de);
-  // Subtle atmospheric haze (halved density so colors stay crisp and never washed white)
-  scene.fog = new THREE.FogExp2(0xc4d8ec, 0.0018);
+  // Rich daytime sky blue background (never white) + minimal crisp distance fog (0.0004)
+  scene.background = new THREE.Color(0x4b82be);
+  scene.fog = new THREE.FogExp2(0x7aa4cf, 0.0004);
 
   const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.15, 950);
   const renderer = new THREE.WebGLRenderer({ antialias: !isTouchLike, powerPreference: 'high-performance' });
@@ -97,64 +147,36 @@ async function boot(): Promise<void> {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 0.78; // rich natural contrast, zero overexposure wash
+  renderer.toneMappingExposure = 0.65;
   document.body.appendChild(renderer.domElement);
 
-  // Warm afternoon sun illuminating both East-facing Main Gate and mural portrait front
+  // Warm afternoon sun illuminating East-facing Main Gate and mural portrait front
   const sunDir = new THREE.Vector3(0.70, 0.62, 0.36).normalize();
 
-  // PMREM sky environment with controlled intensity so PBR marble/steel reflect sky without blasting white
+  // Safe LDR gradient sky PMREM (strictly <= 0.95 linear, ZERO solar blowout)
   const envScene = new THREE.Scene();
-  const envSky = new Sky();
-  envSky.scale.setScalar(120);
-  configureSky(envSky, sunDir);
-  envScene.add(envSky);
-
-  const envGround = new THREE.Mesh(
-    new THREE.PlaneGeometry(240, 240),
-    new THREE.MeshBasicMaterial({ color: 0x3f4e34 })
-  );
-  envGround.rotation.x = -Math.PI / 2;
-  envGround.position.y = -2;
-  envScene.add(envGround);
-
+  envScene.add(createGradientSkyDome(sunDir, 60));
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envRT = pmrem.fromScene(envScene, 0.04);
   scene.environment = envRT.texture;
-  scene.environmentIntensity = 0.28;
+  scene.environmentIntensity = 0.14; // strictly <= 0.15
   pmrem.dispose();
 
-  // Live visible Sky dome inside camera frustum
-  const sky = new Sky();
-  sky.scale.setScalar(820);
-  configureSky(sky, sunDir);
-  scene.add(sky);
+  // Live visible clamped sky dome (follows camera horizontally inside far clip)
+  const skyDome = createGradientSkyDome(sunDir, 760);
+  scene.add(skyDome);
 
-  // EffectComposer: Render -> Half-Res SSAO (12 taps) -> Half-Res Subtle Bloom -> Output (ACESFilmic + sRGB)
+  // EffectComposer: RenderPass -> OutputPass ONLY (Bloom & SSAO removed completely)
   const w0 = window.innerWidth;
   const h0 = window.innerHeight;
   const composer = new EffectComposer(renderer);
   composer.setPixelRatio(curDpr);
   composer.setSize(w0, h0);
   composer.addPass(new RenderPass(scene, camera));
-
-  const ssaoPass = new SSAOPass(scene, camera, Math.max(1, Math.round(w0 * 0.5)), Math.max(1, Math.round(h0 * 0.5)), 12);
-  ssaoPass.kernelRadius = 0.55;
-  ssaoPass.minDistance = 0.0012;
-  ssaoPass.maxDistance = 0.022;
-  composer.addPass(ssaoPass);
-
-  // High threshold (1.65) + tiny strength (0.055) keeps white marble, stone, sky & portrait crisp with zero milky bloom
-  const bloomPass = new UnrealBloomPass(
-    new THREE.Vector2(Math.max(1, Math.round(w0 * 0.5)), Math.max(1, Math.round(h0 * 0.5))),
-    0.055,
-    0.25,
-    1.65
-  );
-  composer.addPass(bloomPass);
   composer.addPass(new OutputPass());
 
   function resizeAll(): void {
+    syncTouchClass();
     const w = window.innerWidth;
     const h = window.innerHeight;
     camera.aspect = w / h;
@@ -163,20 +185,15 @@ async function boot(): Promise<void> {
     renderer.setSize(w, h);
     composer.setPixelRatio(curDpr);
     composer.setSize(w, h);
-    const hw = Math.max(1, Math.round(w * 0.5));
-    const hh = Math.max(1, Math.round(h * 0.5));
-    ssaoPass.setSize(hw, hh);
-    bloomPass.resolution.set(hw, hh);
   }
   window.addEventListener('resize', resizeAll);
 
-  // Balanced daylight rig aligned to sunDir (no double-exposure)
-  scene.add(new THREE.HemisphereLight(0x9ec5f8, 0x3b482e, 0.42));
-  const sun = new THREE.DirectionalLight(0xffe9c4, 1.35);
+  // Strictly capped outdoor daylight rig: sun <= 1.0, hemi <= 0.3, env <= 0.15
+  scene.add(new THREE.HemisphereLight(0x6fa8dc, 0x24301d, 0.28));
+  const sun = new THREE.DirectionalLight(0xffe8c2, 0.95);
   sun.position.set(284 + sunDir.x * 95, sunDir.y * 95, -60 + sunDir.z * 95);
   sun.castShadow = true;
   sun.shadow.mapSize.set(isTouchLike ? 1024 : 2048, isTouchLike ? 1024 : 2048);
-  // Tight frustum around active corridor for sharper shadows & faster shadow pass
   sun.shadow.camera.left = -38;
   sun.shadow.camera.right = 38;
   sun.shadow.camera.top = 28;
@@ -214,7 +231,7 @@ async function boot(): Promise<void> {
   const totalGlbs = 9;
   const markGlbLoaded = (name: string) => {
     loadedGlbCount++;
-    uiModels.textContent = loadedGlbCount >= totalGlbs ? 'GLB: 9/9 ✓' : `GLB: ${loadedGlbCount}/${totalGlbs}`;
+    uiModels.textContent = loadedGlbCount >= totalGlbs ? 'GLB: 9/9' : `GLB: ${loadedGlbCount}/${totalGlbs}`;
     if (loadedGlbCount >= totalGlbs) uiModels.style.color = '#86efac';
     void name;
   };
@@ -336,16 +353,16 @@ async function boot(): Promise<void> {
     if (!btnAction) return;
     if (physics.getHeldBlockIdx() !== null) {
       btnAction.textContent = 'THROW';
-      btnAction.style.background = 'rgba(220,38,38,0.88)';
+      btnAction.style.background = 'rgba(220,38,38,0.9)';
     } else if (tool === 'spray') {
       btnAction.textContent = 'SPRAY';
-      btnAction.style.background = 'rgba(37,99,235,0.85)';
+      btnAction.style.background = 'rgba(37,99,235,0.88)';
     } else if (tool === 'hands') {
       btnAction.textContent = 'GRAB';
-      btnAction.style.background = 'rgba(51,65,85,0.85)';
+      btnAction.style.background = 'rgba(51,65,85,0.88)';
     } else {
       btnAction.textContent = tool === 'breaker' ? 'BREAK' : 'SWING';
-      btnAction.style.background = 'rgba(217,119,6,0.84)';
+      btnAction.style.background = 'rgba(217,119,6,0.88)';
     }
   }
 
@@ -474,7 +491,6 @@ async function boot(): Promise<void> {
         groundNormal = tmpHitNorm.copy(worldUp);
       }
     } else if (raycaster.ray.direction.y < -0.05) {
-      // Analytical fallback onto y = 0.015 plane if aiming at empty floor
       const t = (0.015 - raycaster.ray.origin.y) / raycaster.ray.direction.y;
       if (t > 0.3 && t < 10.5) {
         groundDist = t;
@@ -568,7 +584,7 @@ async function boot(): Promise<void> {
     lastMouseX = e.clientX;
     lastMouseY = e.clientY;
     isDragging = true;
-    if (!isTouchLike && document.pointerLockElement !== renderer.domElement) {
+    if (!isNarrowOrTouch() && document.pointerLockElement !== renderer.domElement) {
       renderer.domElement.requestPointerLock?.();
     }
     triggerPrimaryAction();
@@ -654,7 +670,7 @@ async function boot(): Promise<void> {
     }
     joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
     joyVec.x = dx / maxR;
-    joyVec.y = -dy / maxR; // up = forward
+    joyVec.y = -dy / maxR;
     joyVec.sprint = dist / maxR > 0.85;
   };
   const resetJoystick = () => {
@@ -691,48 +707,40 @@ async function boot(): Promise<void> {
     joyZone.addEventListener('touchcancel', resetJoystick, { passive: true });
   }
 
-  // Touch action/tool buttons
-  if (btnAction) {
-    btnAction.addEventListener('touchstart', (e) => {
+  // Touch / click action & tool buttons (prevent double-fire on touch)
+  const bindBtn = (el: HTMLElement | null, onDown: () => void, onUp?: () => void) => {
+    if (!el) return;
+    let touched = false;
+    el.addEventListener('touchstart', (e) => {
       e.preventDefault();
-      isTouchSpraying = true;
-      triggerPrimaryAction();
-    }, { passive: false });
-    btnAction.addEventListener('touchend', () => { isTouchSpraying = false; }, { passive: true });
-    btnAction.addEventListener('touchcancel', () => { isTouchSpraying = false; }, { passive: true });
-    btnAction.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (!isTouchLike) triggerPrimaryAction();
+      touched = true;
+      onDown();
+    }, { passive: false });
+    if (onUp) {
+      el.addEventListener('touchend', () => onUp(), { passive: true });
+      el.addEventListener('touchcancel', () => onUp(), { passive: true });
+    }
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (touched) {
+        touched = false;
+        return;
+      }
+      onDown();
+      if (onUp) onUp();
     });
-  }
-  const btnGrab = document.getElementById('btn-grab');
-  if (btnGrab) {
-    btnGrab.addEventListener('touchstart', (e) => { e.preventDefault(); void audio.unlockAndPreload(); tryGrabOrDropChunk(); }, { passive: false });
-    btnGrab.addEventListener('click', (e) => { e.stopPropagation(); if (!isTouchLike) tryGrabOrDropChunk(); });
-  }
-  const btnColor = document.getElementById('btn-color');
-  if (btnColor) {
-    btnColor.addEventListener('touchstart', (e) => { e.preventDefault(); cycleColor(); }, { passive: false });
-    btnColor.addEventListener('click', (e) => { e.stopPropagation(); if (!isTouchLike) cycleColor(); });
-  }
-  if (btnCap) {
-    btnCap.addEventListener('touchstart', (e) => { e.preventDefault(); cycleCap(); }, { passive: false });
-    btnCap.addEventListener('click', (e) => { e.stopPropagation(); if (!isTouchLike) cycleCap(); });
-  }
+  };
+  bindBtn(btnAction, () => { isTouchSpraying = true; triggerPrimaryAction(); }, () => { isTouchSpraying = false; });
+  bindBtn(document.getElementById('btn-grab'), () => { void audio.unlockAndPreload(); tryGrabOrDropChunk(); });
+  bindBtn(document.getElementById('btn-color'), cycleColor);
+  bindBtn(btnCap, cycleCap);
   for (const pill of toolPills) {
     const t = pill.dataset.tool as PlayerTool;
-    pill.addEventListener('touchstart', (e) => { e.preventDefault(); setTool(t); }, { passive: false });
-    pill.addEventListener('click', (e) => { e.stopPropagation(); if (!isTouchLike) setTool(t); });
+    bindBtn(pill, () => setTool(t));
   }
-  const btnReset = document.getElementById('btn-reset');
-  if (btnReset) {
-    btnReset.addEventListener('touchstart', (e) => { e.preventDefault(); resetAll(); }, { passive: false });
-    btnReset.addEventListener('click', (e) => { e.stopPropagation(); if (!isTouchLike) resetAll(); });
-  }
-  if (btnMute) {
-    btnMute.addEventListener('touchstart', (e) => { e.preventDefault(); toggleMute(); }, { passive: false });
-    btnMute.addEventListener('click', (e) => { e.stopPropagation(); if (!isTouchLike) toggleMute(); });
-  }
+  bindBtn(document.getElementById('btn-reset'), resetAll);
+  bindBtn(btnMute, toggleMute);
 
   let prev = performance.now();
   function loop(now: number): void {
@@ -742,7 +750,7 @@ async function boot(): Promise<void> {
     const dt = Math.min(0.05, rawDtMs / 1000);
     prev = now;
 
-    // Smooth adaptive pixel-ratio governor (no quality drop when frame budget is healthy)
+    // Smooth adaptive pixel-ratio governor
     if (rawDtMs > 1 && rawDtMs < 100) {
       dprSampleSum += rawDtMs;
       dprSampleCount++;
@@ -789,7 +797,7 @@ async function boot(): Promise<void> {
       actualSpeed = Math.hypot(player.x - prevX, player.z - prevZ) / Math.max(dt, 1e-4);
     }
 
-    // Continuous hold-to-spray paint (both mouse hold and touch SPRAY button hold)
+    // Continuous hold-to-spray paint
     const isSpraying = (isPointerDown || isTouchSpraying) && tool === 'spray' && physics.getHeldBlockIdx() === null;
     if (isSpraying) {
       sprayCooldown -= dt;
@@ -811,13 +819,14 @@ async function boot(): Promise<void> {
       isHoldingChunk: physics.getHeldBlockIdx() !== null,
     });
 
-    // Follow shadow camera loosely with player so corridor keeps tight high-resolution shadows
+    // Follow shadow camera loosely with player
     sun.target.position.set(player.x - 4, 0, player.z);
     sun.position.set(
       sun.target.position.x + sunDir.x * 95,
       sunDir.y * 95,
       sun.target.position.z + sunDir.z * 95
     );
+    skyDome.position.set(player.x, 0, player.z);
 
     // Third-person over-shoulder camera (never FPS) with damped follow
     const camDist = 3.35;

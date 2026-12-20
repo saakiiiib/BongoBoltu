@@ -87,9 +87,16 @@ function tuneGlbMeshes(
     for (const m of mats) {
       if (m instanceof THREE.MeshStandardMaterial) {
         if (m.metalness > 0.45 || m.roughness < 0.28) {
-          m.envMapIntensity = Math.min(1.0, Math.max(m.envMapIntensity, 0.72));
+          m.envMapIntensity = Math.min(0.55, m.envMapIntensity);
         } else {
-          m.envMapIntensity = Math.min(0.42, m.envMapIntensity);
+          m.envMapIntensity = Math.min(0.15, m.envMapIntensity);
+        }
+        // Tame daytime emissive fixtures so nothing glows washed-out white without bloom
+        if (m.emissiveIntensity > 1.0) m.emissiveIntensity = 0.75;
+        // Slightly deepen road/asphalt/lawn/ground albedo for rich natural daylight contrast
+        if (/Asphalt|Road|Shoulder|Ground|Grass|Lawn|Walkway|Dropoff/i.test(obj.name) && !m.userData._darkened) {
+          m.color.multiplyScalar(0.72);
+          m.userData._darkened = true;
         }
       }
     }

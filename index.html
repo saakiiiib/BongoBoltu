@@ -6,133 +6,163 @@
   <title>IU Main Gate → Mrittunjoyee Mujib Mural (Rapier 3D)</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
-    html, body { width: 100%; height: 100%; overflow: hidden; background: #0f172a; font-family: system-ui, -apple-system, sans-serif; color: #f8fafc; touch-action: none; }
-    canvas { display: block; touch-action: none; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #1e293b; font-family: system-ui, -apple-system, sans-serif; color: #f8fafc; touch-action: none; }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 
     #hud {
-      position: fixed; top: max(12px, env(safe-area-inset-top)); left: max(12px, env(safe-area-inset-left));
-      background: rgba(15,23,42,0.78); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
-      padding: 10px 14px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.14);
-      z-index: 20; max-width: min(460px, calc(100vw - 24px));
+      position: fixed;
+      top: max(10px, env(safe-area-inset-top));
+      left: max(10px, env(safe-area-inset-left));
+      background: rgba(15,23,42,0.82);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid rgba(255,255,255,0.16);
+      z-index: 20;
+      max-width: min(460px, calc(100vw - 20px));
     }
-    #hud h1 { font-size: 13px; margin-bottom: 2px; letter-spacing: 0.01em; line-height: 1.25; }
-    #hud .meta { font-size: 11px; color: #94a3b8; }
-    #integrity-bar { width: 100%; height: 5px; background: rgba(255,255,255,0.14); border-radius: 99px; overflow: hidden; margin-top: 7px; }
+    #hud h1 { font-size: 13px; margin-bottom: 2px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #hud .meta { font-size: 10.5px; color: #94a3b8; }
+    #integrity-bar { width: 100%; height: 4px; background: rgba(255,255,255,0.14); border-radius: 99px; overflow: hidden; margin-top: 6px; }
     #integrity-fill { width: 100%; height: 100%; background: linear-gradient(90deg, #ef4444, #f59e0b, #22c55e); transition: width 120ms ease-out; }
-    #hud .stats { display: flex; flex-wrap: wrap; gap: 8px 11px; margin-top: 7px; font-size: 11.5px; font-weight: 700; align-items: center; }
-    #spray-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; padding: 2px 7px; border-radius: 99px; background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.16); }
-    #spray-dot { width: 10px; height: 10px; border-radius: 50%; background: #dc2626; border: 1px solid rgba(255,255,255,0.75); }
+    #hud .stats { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 6px; font-size: 11px; font-weight: 700; align-items: center; }
+    #spray-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; padding: 1px 6px; border-radius: 99px; background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.18); }
+    #spray-dot { width: 9px; height: 9px; border-radius: 50%; background: #dc2626; border: 1px solid rgba(255,255,255,0.8); }
 
     #ui-prompt {
       position: fixed; top: calc(50% + 22px); left: 50%; transform: translateX(-50%);
-      background: rgba(15,23,42,0.86); color: #fbbf24; font-size: 12px; font-weight: 700;
-      padding: 4px 11px; border-radius: 99px; border: 1px solid rgba(251,191,36,0.45);
-      pointer-events: none; z-index: 20; display: none; white-space: nowrap;
+      background: rgba(15,23,42,0.88); color: #fbbf24; font-size: 11.5px; font-weight: 700;
+      padding: 4px 10px; border-radius: 99px; border: 1px solid rgba(251,191,36,0.5);
+      pointer-events: none; z-index: 25; display: none; white-space: nowrap;
     }
     #crosshair {
       position: fixed; top: 50%; left: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px;
-      border: 2px solid rgba(251,191,36,0.92); border-radius: 50%; pointer-events: none;
-      z-index: 20; box-shadow: 0 0 6px rgba(0,0,0,0.55);
+      border: 2px solid rgba(251,191,36,0.95); border-radius: 50%; pointer-events: none;
+      z-index: 20; box-shadow: 0 0 6px rgba(0,0,0,0.65);
     }
     #crosshair::after { content: ''; position: absolute; top: 50%; left: 50%; width: 2px; height: 2px; margin: -1px 0 0 -1px; background: #fbbf24; border-radius: 50%; }
 
     #controls {
       position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
-      background: rgba(15,23,42,0.82); backdrop-filter: blur(6px); padding: 7px 14px;
-      border-radius: 99px; font-size: 11px; border: 1px solid rgba(255,255,255,0.14);
-      z-index: 20; white-space: nowrap;
+      background: rgba(15,23,42,0.84); backdrop-filter: blur(6px); padding: 7px 14px;
+      border-radius: 99px; font-size: 11px; border: 1px solid rgba(255,255,255,0.16);
+      z-index: 20; white-space: nowrap; max-width: calc(100vw - 20px); overflow: hidden; text-overflow: ellipsis;
     }
 
-    /* Mobile / touch controls (hidden on mouse desktop unless coarse pointer or narrow viewport) */
-    #touch-ui { display: none; position: fixed; inset: 0; pointer-events: none; z-index: 25; }
+    /* Mobile / touch / portrait UI (enabled by body.touch-mode OR CSS media queries) */
+    #touch-ui { display: none; position: fixed; inset: 0; pointer-events: none; z-index: 30; }
     #joy-zone {
-      position: fixed; bottom: max(76px, calc(env(safe-area-inset-bottom) + 64px)); left: max(18px, env(safe-area-inset-left));
-      width: 118px; height: 118px; border-radius: 50%;
-      background: rgba(15,23,42,0.42); border: 2px solid rgba(255,255,255,0.28);
+      position: fixed;
+      bottom: max(68px, calc(env(safe-area-inset-bottom) + 58px));
+      left: max(14px, env(safe-area-inset-left));
+      width: 112px; height: 112px; border-radius: 50%;
+      background: rgba(15,23,42,0.48); border: 2px solid rgba(255,255,255,0.42);
       backdrop-filter: blur(4px); pointer-events: auto; touch-action: none;
       display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.35);
     }
     #joy-knob {
-      width: 48px; height: 48px; border-radius: 50%;
-      background: rgba(248,250,252,0.82); border: 2px solid rgba(15,23,42,0.4);
-      box-shadow: 0 2px 10px rgba(0,0,0,0.4); transform: translate(0px, 0px);
+      width: 44px; height: 44px; border-radius: 50%;
+      background: rgba(248,250,252,0.88); border: 2px solid rgba(15,23,42,0.5);
+      box-shadow: 0 2px 10px rgba(0,0,0,0.45); transform: translate(0px, 0px);
       pointer-events: none;
     }
     #touch-actions {
-      position: fixed; bottom: max(76px, calc(env(safe-area-inset-bottom) + 64px)); right: max(16px, env(safe-area-inset-right));
-      display: flex; flex-direction: column; align-items: flex-end; gap: 10px; pointer-events: none;
+      position: fixed;
+      bottom: max(68px, calc(env(safe-area-inset-bottom) + 58px));
+      right: max(14px, env(safe-area-inset-right));
+      display: flex; flex-direction: column; align-items: flex-end; gap: 9px; pointer-events: none;
     }
-    .t-row { display: flex; gap: 9px; align-items: center; pointer-events: none; }
+    .t-row { display: flex; gap: 8px; align-items: center; pointer-events: none; }
     .t-btn {
       pointer-events: auto; touch-action: none;
-      background: rgba(15,23,42,0.72); color: #f8fafc;
-      border: 1.5px solid rgba(255,255,255,0.26); border-radius: 50%;
+      background: rgba(15,23,42,0.78); color: #f8fafc;
+      border: 1.5px solid rgba(255,255,255,0.36); border-radius: 50%;
       font-weight: 800; font-size: 11px; letter-spacing: 0.02em;
       display: flex; align-items: center; justify-content: center;
-      backdrop-filter: blur(6px); box-shadow: 0 4px 12px rgba(0,0,0,0.35);
+      backdrop-filter: blur(6px); box-shadow: 0 4px 14px rgba(0,0,0,0.4);
     }
-    .t-btn:active { transform: scale(0.93); background: rgba(51,65,85,0.88); }
+    .t-btn:active { transform: scale(0.93); background: rgba(51,65,85,0.92); }
     #btn-action {
-      width: 72px; height: 72px; font-size: 12px;
-      background: rgba(217,119,6,0.82); border-color: rgba(253,224,71,0.75);
+      width: 68px; height: 68px; font-size: 11px;
+      background: rgba(217,119,6,0.88); border-color: rgba(253,224,71,0.85);
     }
-    #btn-grab { width: 52px; height: 52px; background: rgba(30,41,59,0.8); }
-    #btn-color { width: 42px; height: 42px; }
-    #btn-color-dot { width: 20px; height: 20px; border-radius: 50%; background: #dc2626; border: 2px solid #fff; pointer-events: none; }
-    #btn-cap { width: 42px; height: 42px; font-size: 10px; }
+    #btn-grab { width: 48px; height: 48px; background: rgba(30,41,59,0.88); }
+    #btn-color { width: 40px; height: 40px; }
+    #btn-color-dot { width: 18px; height: 18px; border-radius: 50%; background: #dc2626; border: 2px solid #fff; pointer-events: none; }
+    #btn-cap { width: 40px; height: 40px; font-size: 10px; }
 
     #touch-tools {
-      position: fixed; bottom: max(14px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
-      display: flex; gap: 6px; padding: 5px 7px; border-radius: 99px;
-      background: rgba(15,23,42,0.8); border: 1px solid rgba(255,255,255,0.16);
+      position: fixed;
+      bottom: max(10px, env(safe-area-inset-bottom));
+      left: 50%; transform: translateX(-50%);
+      display: flex; flex-wrap: nowrap; justify-content: center; align-items: center;
+      gap: 4px; padding: 4px 6px; border-radius: 99px;
+      width: max-content; max-width: calc(100vw - 12px);
+      background: rgba(15,23,42,0.86); border: 1px solid rgba(255,255,255,0.22);
       backdrop-filter: blur(6px); pointer-events: auto;
     }
     .tool-pill {
       pointer-events: auto; touch-action: manipulation;
-      background: rgba(255,255,255,0.08); color: #e2e8f0;
-      border: 1px solid rgba(255,255,255,0.16); border-radius: 99px;
-      padding: 6px 10px; font-size: 11px; font-weight: 700; white-space: nowrap;
+      background: rgba(255,255,255,0.1); color: #e2e8f0;
+      border: 1px solid rgba(255,255,255,0.2); border-radius: 99px;
+      padding: 6px 9px; font-size: 11px; font-weight: 700; white-space: nowrap; flex-shrink: 0;
     }
     .tool-pill.active { background: #f59e0b; color: #0f172a; border-color: #fde047; }
 
-    @media (hover: none), (pointer: coarse), (max-width: 900px) {
+    /* Show touch UI whenever body has .touch-mode OR on touch/narrow/portrait viewports */
+    body.touch-mode #controls { display: none; }
+    body.touch-mode #touch-ui { display: block; }
+    body.touch-mode #hud {
+      top: max(8px, env(safe-area-inset-top)); left: 8px; right: 8px;
+      max-width: none; padding: 7px 10px; border-radius: 10px;
+    }
+    body.touch-mode #hud h1 { font-size: 11.5px; }
+    body.touch-mode #hud .meta { display: none; }
+    body.touch-mode #hud .stats { font-size: 10px; gap: 3px 8px; margin-top: 4px; }
+
+    @media (hover: none), (pointer: coarse), (max-width: 900px), (orientation: portrait) {
       #controls { display: none; }
       #touch-ui { display: block; }
       #hud {
-        top: max(8px, env(safe-area-inset-top)); left: 10px; right: 10px;
-        max-width: none; padding: 8px 11px; border-radius: 10px;
+        top: max(8px, env(safe-area-inset-top)); left: 8px; right: 8px;
+        max-width: none; padding: 7px 10px; border-radius: 10px;
       }
-      #hud h1 { font-size: 12px; }
+      #hud h1 { font-size: 11.5px; }
       #hud .meta { display: none; }
-      #hud .stats { font-size: 10.5px; gap: 5px 9px; margin-top: 5px; }
+      #hud .stats { font-size: 10px; gap: 3px 8px; margin-top: 4px; }
     }
-    @media (max-width: 420px) {
-      #joy-zone { width: 104px; height: 104px; left: 12px; bottom: max(70px, calc(env(safe-area-inset-bottom) + 58px)); }
-      #joy-knob { width: 42px; height: 42px; }
-      #btn-action { width: 64px; height: 64px; font-size: 11px; }
-      #btn-grab { width: 46px; height: 46px; }
-      .tool-pill { padding: 5px 8px; font-size: 10px; }
+    @media (max-width: 430px) {
+      #joy-zone { width: 98px; height: 98px; left: 10px; bottom: max(62px, calc(env(safe-area-inset-bottom) + 54px)); }
+      #joy-knob { width: 38px; height: 38px; }
+      #touch-actions { right: 10px; bottom: max(62px, calc(env(safe-area-inset-bottom) + 54px)); gap: 7px; }
+      #btn-action { width: 62px; height: 62px; font-size: 10.5px; }
+      #btn-grab { width: 44px; height: 44px; }
+      #btn-color, #btn-cap { width: 36px; height: 36px; }
+      #touch-tools { gap: 3px; padding: 4px 5px; }
+      .tool-pill { padding: 5px 7px; font-size: 9.5px; }
     }
   </style>
 </head>
 <body>
   <div id="hud">
-    <h1>IU Main Gate → Mrittunjoyee Mujib Mural</h1>
-    <div class="meta">Three.js + Rapier 3D + PMREM Sky · Walkable OSM Corridor</div>
+    <h1>IU Main Gate → Mrittunjoyee Mujib</h1>
+    <div class="meta">Three.js + Rapier 3D · Walkable OSM Corridor</div>
     <div id="integrity-bar"><div id="integrity-fill"></div></div>
     <div class="stats">
-      <span>Integrity: <b id="ui-integrity">100%</b></span>
-      <span>Blocks: <b id="ui-blocks">1536</b></span>
-      <span>Tool: <b id="ui-tool">Hammer (1)</b></span>
-      <span>Dist: <b id="ui-dist">43.1 m</b></span>
+      <span><b id="ui-integrity">100%</b></span>
+      <span>Blk: <b id="ui-blocks">1536</b></span>
+      <span><b id="ui-tool">Hammer (1)</b></span>
+      <span><b id="ui-dist">43.1 m</b></span>
       <span id="spray-chip"><span id="spray-dot"></span><span id="ui-color">Red</span>·<span id="ui-cap">Std</span></span>
-      <span id="ui-audio" style="color:#86efac;">SFX On</span>
-      <span id="ui-models" style="color:#93c5fd;font-size:10.5px;">GLB: 0/9</span>
+      <span id="ui-audio" style="color:#86efac;">SFX</span>
+      <span id="ui-models" style="color:#93c5fd;">GLB: 0/9</span>
     </div>
   </div>
   <div id="crosshair"></div>
   <div id="ui-prompt"></div>
-  <div id="controls">WASD Move · Shift Sprint · Mouse Look · Click Hammer/Spray/Throw · F Grab/Drop · 1 Hammer · 2 Spray · 3 Hands · 4 Breaker · E Color · Q Cap · R Reset · M Mute</div>
+  <div id="controls">WASD Move · Shift Sprint · Mouse Look · Click Swing/Spray/Throw · F Grab · 1-4 Tools · E Color · Q Cap · R Reset · M Mute</div>
 
   <div id="touch-ui">
     <div id="joy-zone"><div id="joy-knob"></div></div>
