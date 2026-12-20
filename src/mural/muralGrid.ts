@@ -26,6 +26,7 @@ export interface ShatterResult {
 }
 
 export class MuralDestructionGrid {
+  public readonly mode = 'grid' as const;
   public readonly cols = MURAL.cols;
   public readonly rows = MURAL.rows;
   public readonly total = MURAL.cols * MURAL.rows;
