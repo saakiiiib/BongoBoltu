@@ -8,6 +8,13 @@
 import * as THREE from 'three';
 import type RAPIER_NS from '@dimforge/rapier3d-compat';
 import type { DemolitionSystemLike } from './heroPhysicsController';
+import {
+  COLLISION_GROUP_EXCAVATOR,
+  COLLISION_GROUP_WORLD,
+  packCollisionGroups,
+} from './rapierWorld';
+
+const EXCAVATOR_GROUPS = packCollisionGroups(COLLISION_GROUP_EXCAVATOR, COLLISION_GROUP_WORLD);
 
 export interface BecoInput {
   throttle?: number;
@@ -166,6 +173,7 @@ export class BecoPhysicsController {
     });
 
     // Heavy 20.5-ton Rapier kinematic track body — NEVER tips or falls on wall impact!
+    // Uses EXCAVATOR -> WORLD collision group so packed/frozen debris never stalls the crawler.
     this.trackHalfW = num('track_width_m', 2.98) * 0.5;
     this.trackHalfL = num('track_length_m', 4.45) * 0.5;
 
@@ -175,7 +183,8 @@ export class BecoPhysicsController {
     this.body = opts.world.createRigidBody(bodyDesc);
     const colDesc = opts.rapier.ColliderDesc.cuboid(this.trackHalfW, this.trackHalfH, this.trackHalfL)
       .setFriction(1.6)
-      .setRestitution(0.0);
+      .setRestitution(0.0)
+      .setCollisionGroups(EXCAVATOR_GROUPS);
     this.collider = opts.world.createCollider(colDesc, this.body);
 
     this.crawler = opts.world.createCharacterController(0.04);
@@ -257,8 +266,10 @@ export class BecoPhysicsController {
       return;
     }
 
-    const throttle = this.attack.active ? 0 : THREE.MathUtils.clamp(input.throttle ?? 0, -1, 1);
-    const steer = this.attack.active ? 0 : THREE.MathUtils.clamp(input.steer ?? 0, -1, 1);
+    // Keep 45% drive/steer authority during attacks instead of freezing tracks
+    const atkScale = this.attack.active ? 0.45 : 1.0;
+    const throttle = THREE.MathUtils.clamp(input.throttle ?? 0, -1, 1) * atkScale;
+    const steer = THREE.MathUtils.clamp(input.steer ?? 0, -1, 1) * atkScale;
 
     this.forwardSpeed = THREE.MathUtils.lerp(this.forwardSpeed, throttle * this.maxSpeedMps, Math.min(1, 3.2 * safeDt));
     this.turnRate = THREE.MathUtils.lerp(this.turnRate, -steer * this.maxTurnRad, Math.min(1, 3.8 * safeDt));
@@ -267,7 +278,12 @@ export class BecoPhysicsController {
     const dx = Math.sin(this.yaw) * this.forwardSpeed * safeDt;
     const dz = Math.cos(this.yaw) * this.forwardSpeed * safeDt;
 
-    this.crawler.computeColliderMovement(this.collider, { x: dx, y: -0.6 * safeDt, z: dz });
+    this.crawler.computeColliderMovement(
+      this.collider,
+      { x: dx, y: -0.6 * safeDt, z: dz },
+      undefined,
+      EXCAVATOR_GROUPS
+    );
     const move = this.crawler.computedMovement();
     const cur = this.body.translation();
     this.body.setNextKinematicTranslation({ x: cur.x + move.x, y: cur.y + move.y, z: cur.z + move.z });

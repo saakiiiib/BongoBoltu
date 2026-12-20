@@ -322,6 +322,18 @@ export class MuralDestructionGrid {
     }
 
     this.reset();
+    // Hide instance matrices immediately if the physics engine despawns an old settled chunk
+    this.physics.setChunkDespawnListener((blockIdx) => this.hideChunkInstance(blockIdx));
+  }
+
+  /** Zero-scale a despawned chunk's instance matrix so no ghost brick remains visible */
+  hideChunkInstance(idx: number): void {
+    this.dummy.position.set(0, -100, 0);
+    this.dummy.quaternion.identity();
+    this.dummy.scale.set(0, 0, 0);
+    this.dummy.updateMatrix();
+    this.mesh.setMatrixAt(idx, this.dummy.matrix);
+    this.mesh.instanceMatrix.needsUpdate = true;
   }
 
   setImpactListener(cb: (res: ShatterResult, impact: DemolitionImpact) => void): void {

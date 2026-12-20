@@ -1171,6 +1171,20 @@ async function boot(): Promise<void> {
         muralHitTargets
       );
 
+      // Push loose dynamic rubble chunks outward/forward under the moving excavator tracks
+      if (Math.abs(becoController.forwardSpeed) > 0.08 || Math.abs(becoController.turnRate) > 0.05) {
+        physics.pushChunksInFootprint(
+          { x: becoController.root.position.x, z: becoController.root.position.z },
+          becoController.yaw,
+          1.7,
+          2.4,
+          {
+            x: Math.sin(becoController.yaw) * becoController.forwardSpeed,
+            z: Math.cos(becoController.yaw) * becoController.forwardSpeed,
+          }
+        );
+      }
+
       player.x = becoController.root.position.x;
       player.z = becoController.root.position.z;
       player.y = 0;
