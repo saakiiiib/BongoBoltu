@@ -9,9 +9,10 @@ import * as THREE from 'three';
 const COLLISION_GROUP_WORLD = 0x1;
 const COLLISION_GROUP_EXCAVATOR = 0x4;
 const COLLISION_GROUP_EXCAVATOR_RAMP = 0x10;
+const COLLISION_GROUP_HERO = 0x20;
 const EXCAVATOR_GROUPS =
   ((COLLISION_GROUP_EXCAVATOR & 0xffff) << 16) |
-  ((COLLISION_GROUP_WORLD | COLLISION_GROUP_EXCAVATOR_RAMP) & 0xffff);
+  ((COLLISION_GROUP_WORLD | COLLISION_GROUP_EXCAVATOR_RAMP | COLLISION_GROUP_HERO) & 0xffff);
 const EXCAV_PITCH_MIN = -0.4;
 const EXCAV_PITCH_MAX = 1.0;
 
@@ -130,6 +131,7 @@ export class BecoPhysicsController {
 
     this.chassisPitchRock = 0;
     this.chassisPitchVel = 0;
+    this.rampPitch = 0;
     this.maxChassisRockRad = THREE.MathUtils.degToRad(1.8);
 
     this.hydraulics = {
@@ -253,6 +255,19 @@ export class BecoPhysicsController {
       return;
     }
 
+    // Skip crawler, mixer, and 6-cylinder IK every frame while parked and completely settled
+    if (
+      !this.active &&
+      !this.attack.active &&
+      Math.abs(this.forwardSpeed) < 0.01 &&
+      Math.abs(this.turnRate) < 0.01 &&
+      Math.abs(this.chassisPitchRock) < 1e-4 &&
+      this.hitStopTimer <= 0
+    ) {
+      this._updateShake(safeDt);
+      return;
+    }
+
     // Keep 45% drive/steer authority during attacks instead of freezing tracks
     const atkScale = this.attack.active ? 0.45 : 1.0;
     const throttle = THREE.MathUtils.clamp(input.throttle ?? 0, -1, 1) * atkScale;
@@ -292,13 +307,36 @@ export class BecoPhysicsController {
       this.maxChassisRockRad
     );
 
-    this.root.position.set(cur.x + move.x, cur.y + move.y - this.trackHalfH, cur.z + move.z);
-    this.root.rotation.set(this.chassisPitchRock, this.yaw, 0, 'YXZ');
+    const nx = cur.x + move.x;
+    const ny = cur.y + move.y;
+    const nz = cur.z + move.z;
+
+    // Sample front/rear tread ground heights so chassis visually pitches along the stair ramp
+    const probeDist = Math.min(1.65, this.trackHalfL * 0.72);
+    const sinY = Math.sin(this.yaw);
+    const cosY = Math.cos(this.yaw);
+    const probeStartY = ny + 0.8;
+    const yFront = this._sampleTreadHeight(nx + sinY * probeDist, probeStartY, nz + cosY * probeDist);
+    const yRear = this._sampleTreadHeight(nx - sinY * probeDist, probeStartY, nz - cosY * probeDist);
+    const targetRampPitch =
+      yFront !== null && yRear !== null
+        ? THREE.MathUtils.clamp(-Math.atan2(yFront - yRear, probeDist * 2), -0.55, 0.55)
+        : 0;
+    this.rampPitch = THREE.MathUtils.lerp(this.rampPitch, targetRampPitch, 1 - Math.exp(-10 * safeDt));
+
+    this.root.position.set(nx, ny - this.trackHalfH, nz);
+    this.root.rotation.set(this.rampPitch + this.chassisPitchRock, this.yaw, 0, 'YXZ');
 
     this.mixer.update(safeDt);
     this._updateLiveHydraulics(safeDt, input);
     this._updateBucketSweep(safeDt, hitTargets);
     this._updateShake(safeDt);
+  }
+
+  _sampleTreadHeight(wx, startY, wz) {
+    const ray = new this.RAPIER.Ray({ x: wx, y: startY, z: wz }, { x: 0, y: -1, z: 0 });
+    const hit = this.world.castRay(ray, 3.0, true, undefined, EXCAVATOR_GROUPS, this.collider);
+    return hit ? startY - hit.timeOfImpact : null;
   }
 
   _updateLiveHydraulics(dt, input) {
@@ -345,18 +383,38 @@ export class BecoPhysicsController {
       this._qTmp.setFromAxisAngle(this._axisY, h.turretYaw);
       this.turretBone.quaternion.copy(this._restQuats.turret).multiply(this._qTmp);
     }
+
+    // During an attack, modulate boom/stick/bucket with a smooth retraction envelope so the
+    // animated swing crosses z = 3.835..4.10 m cleanly instead of overshooting behind the mural.
+    let effBoom = h.boomLift;
+    let effStick = h.stickExt;
+    let effBucket = h.bucketCurl;
+    if (this.attack.active) {
+      const nextT = Math.min(1, (this.attack.elapsed + dt) / Math.max(0.01, this.attack.duration));
+      const bell = Math.sin(THREE.MathUtils.clamp((nextT - 0.08) / 0.86, 0, 1) * Math.PI);
+      const env =
+        this.attack.type === 'high_rip'
+          ? { b: 48, s: 46, k: 20 }
+          : this.attack.type === 'scoop'
+            ? { b: 8, s: 20, k: 0 }
+            : { b: 32, s: 62, k: 20 };
+      effBoom = THREE.MathUtils.clamp(effBoom + bell * THREE.MathUtils.degToRad(env.b), lim.boomMin, lim.boomMax);
+      effStick = THREE.MathUtils.clamp(effStick - bell * THREE.MathUtils.degToRad(env.s), lim.stickMin, lim.stickMax);
+      effBucket = THREE.MathUtils.clamp(effBucket - bell * THREE.MathUtils.degToRad(env.k), lim.bucketMin, lim.bucketMax);
+    }
+
     if (this.boomBone) {
-      this._qTmp.setFromAxisAngle(this._axisX, -h.boomLift);
+      this._qTmp.setFromAxisAngle(this._axisX, -effBoom);
       if (this.attack.active) this.boomBone.quaternion.multiply(this._qTmp);
       else this.boomBone.quaternion.copy(this._restQuats.boom).multiply(this._qTmp);
     }
     if (this.stickBone) {
-      this._qTmp.setFromAxisAngle(this._axisX, -h.stickExt);
+      this._qTmp.setFromAxisAngle(this._axisX, -effStick);
       if (this.attack.active) this.stickBone.quaternion.multiply(this._qTmp);
       else this.stickBone.quaternion.copy(this._restQuats.stick).multiply(this._qTmp);
     }
     if (this.bucketBone) {
-      this._qTmp.setFromAxisAngle(this._axisX, -h.bucketCurl);
+      this._qTmp.setFromAxisAngle(this._axisX, -effBucket);
       if (this.attack.active) this.bucketBone.quaternion.multiply(this._qTmp);
       else this.bucketBone.quaternion.copy(this._restQuats.bucket).multiply(this._qTmp);
     }
@@ -392,7 +450,7 @@ export class BecoPhysicsController {
       this.attack.elapsed += dt;
     }
     const t = this.attack.active ? this.attack.elapsed / Math.max(0.01, this.attack.duration) : 0.5;
-    const inCannedWindow = !this.attack.active || (t >= 0.3 && t <= 0.76);
+    const inCannedWindow = !this.attack.active || (t >= 0.15 && t <= 0.85);
 
     const maxHits = this.attack.type === 'high_rip' ? 2 : 1;
     const hitCapReached = this.attack.active && this.attack.hitsThisAttack >= maxHits;

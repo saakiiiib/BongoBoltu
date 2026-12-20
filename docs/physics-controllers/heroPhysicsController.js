@@ -8,11 +8,17 @@ import * as THREE from 'three';
 
 const COLLISION_GROUP_WORLD = 0x1;
 const COLLISION_GROUP_DEBRIS = 0x2;
+const COLLISION_GROUP_EXCAVATOR = 0x4;
 const COLLISION_GROUP_LOW_STEPS = 0x8;
 const COLLISION_GROUP_HERO = 0x20;
 const HERO_GROUPS =
   ((COLLISION_GROUP_HERO & 0xffff) << 16) |
-  ((COLLISION_GROUP_WORLD | COLLISION_GROUP_DEBRIS | COLLISION_GROUP_LOW_STEPS | COLLISION_GROUP_HERO) & 0xffff);
+  ((COLLISION_GROUP_WORLD |
+    COLLISION_GROUP_DEBRIS |
+    COLLISION_GROUP_LOW_STEPS |
+    COLLISION_GROUP_EXCAVATOR |
+    COLLISION_GROUP_HERO) &
+    0xffff);
 
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -230,7 +236,12 @@ export class HeroPhysicsController {
     }
   }
 
+  setCollisionEnabled(enabled) {
+    this.collider.setEnabled(enabled);
+  }
+
   teleport(x, y, z, facingYaw) {
+    this.collider.setEnabled(true);
     this.body.setTranslation({ x, y: y + this.capsuleHeight * 0.5, z }, true);
     this.body.setNextKinematicTranslation({ x, y: y + this.capsuleHeight * 0.5, z });
     this.velocity.set(0, 0, 0);
