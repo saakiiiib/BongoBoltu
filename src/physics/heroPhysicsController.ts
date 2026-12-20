@@ -497,14 +497,14 @@ export class HeroPhysicsController {
       if (this.swing.hasPrevHead && hitTargets.length > 0) {
         const sweepVec = _v3.subVectors(headPos, this.swing.prevHeadPos);
         const sweepDist = sweepVec.length();
-        const headSpeedMps = Math.max(12.0, sweepDist / Math.max(dt, 0.004));
+        const headSpeedMps = Math.max(6.0, sweepDist / Math.max(dt, 0.004));
 
         if (sweepDist > 0.008) {
           const ray = new THREE.Raycaster(
             this.swing.prevHeadPos,
             sweepVec.clone().normalize(),
             0,
-            sweepDist + 0.52
+            sweepDist + 0.36
           );
           const hits = ray.intersectObjects(hitTargets, true);
           if (hits.length > 0) {
@@ -515,7 +515,7 @@ export class HeroPhysicsController {
               headSpeedMps
             );
           } else {
-            _tmpSphere.set(headPos, 0.52);
+            _tmpSphere.set(headPos, 0.36);
             for (const target of hitTargets) {
               _tmpBox.setFromObject(target);
               if (_tmpBox.intersectsSphere(_tmpSphere)) {
@@ -543,7 +543,7 @@ export class HeroPhysicsController {
     headSpeedMps: number
   ): void {
     this.swing.hitConsumed = true;
-    const clampedSpeed = THREE.MathUtils.clamp(headSpeedMps, 10.0, 30.0);
+    const clampedSpeed = THREE.MathUtils.clamp(headSpeedMps, 6.0, 30.0);
     const impulseNs = this.swing.hammerHeadMassKg * clampedSpeed * (this.swing.heavy ? 1.45 : 1.0);
 
     const num = (k: string, d: number) => (typeof this.meta[k] === 'number' ? (this.meta[k] as number) : d);
@@ -564,7 +564,7 @@ export class HeroPhysicsController {
       normal,
       force: impulseNs,
       heavy: this.swing.heavy,
-      radius: this.swing.heavy ? 0.78 : 0.60,
+      radius: this.swing.heavy ? 0.50 : 0.36,
       mesh,
     });
 

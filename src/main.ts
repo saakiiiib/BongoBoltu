@@ -345,10 +345,13 @@ async function boot(): Promise<void> {
           vfx.spawnShatterBurst(res.impactPositions[i], muralOutNormal, 0.65);
         }
         cameraShake = Math.min(0.24, cameraShake + (impact.heavy ? 0.14 : 0.09));
+      } else if (res.cracked > 0) {
+        // Non-breaking concrete hit: dust/spall puff + clink so cracking feels tactile
+        audio.playHammerHit(0.52);
+        vfx.spawnShatterBurst(impact.point, muralOutNormal, 0.32);
+        cameraShake = Math.min(0.12, cameraShake + 0.025);
       } else {
-        audio.playHammerHit(0.55);
-        vfx.spawnShatterBurst(impact.point, muralOutNormal, 0.45);
-        cameraShake = Math.min(0.14, cameraShake + 0.03);
+        audio.playHammerHit(0.45);
       }
     }
     if (totalLost > 0) updateUI();
@@ -840,16 +843,16 @@ async function boot(): Promise<void> {
         point: hitPt,
         normal: muralOutNormal.clone(),
         force: 120,
-        radius: 0.54,
+        radius: 0.28,
       });
       const totalLost = res.broken + res.collapsed;
-      vfx.spawnShatterBurst(hitPt, muralOutNormal, totalLost > 0 ? 1.15 : 0.55);
-      cameraShake = Math.min(0.20, cameraShake + 0.045);
+      vfx.spawnShatterBurst(hitPt, muralOutNormal, totalLost > 0 ? 0.95 : res.cracked > 0 ? 0.36 : 0.22);
+      cameraShake = Math.min(0.18, cameraShake + (totalLost > 0 ? 0.045 : 0.02));
       if (totalLost > 0) {
         audio.playConcreteBreak(Math.max(4, totalLost));
         audio.playRubbleImpact(180 + totalLost * 35);
       } else {
-        audio.playHammerHit(0.45);
+        audio.playHammerHit(0.42);
       }
     } else {
       const groundHits = raycaster.intersectObjects(sprayTargets, false);
@@ -1243,7 +1246,7 @@ async function boot(): Promise<void> {
             const lx = -MURAL.portraitW * 0.5 + (c + 0.5) * mural.blkW;
             const py = baseY + (r + 0.5) * mural.blkH;
             pt.set(MURAL.frontX, py, MURAL.frontZ).addScaledVector(right, lx);
-            const res = mural.shatterAt(pt, 0.72, 1.45);
+            const res = mural.shatterAt(pt, 0.72, 1.45, 260);
             broken += res.broken;
             collapsed += res.collapsed;
           }
@@ -1619,14 +1622,18 @@ async function boot(): Promise<void> {
       const pos = rec.body.translation();
       tmpVec.set(pos.x, pos.y, pos.z);
       const hit = mural.shatterFromProjectile(tmpVec, spd);
-      if (hit && hit.broken + hit.collapsed > 0) {
+      if (hit && hit.broken + hit.collapsed + hit.cracked > 0) {
         const totalLost = hit.broken + hit.collapsed;
         rec.thrown = false;
-        audio.playHammerHit(1.1);
-        audio.playConcreteBreak(totalLost + 4);
-        vfx.spawnShatterBurst(tmpVec, muralOutNormal, Math.min(2.2, 1.0 + totalLost * 0.1));
-        cameraShake = Math.min(0.22, cameraShake + 0.08 + totalLost * 0.008);
-        updateUI();
+        audio.playHammerHit(totalLost > 0 ? 1.0 : 0.6);
+        if (totalLost > 0) audio.playConcreteBreak(totalLost + 2);
+        vfx.spawnShatterBurst(
+          tmpVec,
+          muralOutNormal,
+          totalLost > 0 ? Math.min(1.8, 0.75 + totalLost * 0.08) : 0.42
+        );
+        cameraShake = Math.min(0.20, cameraShake + (totalLost > 0 ? 0.06 + totalLost * 0.008 : 0.025));
+        if (totalLost > 0) updateUI();
       }
     }
 
