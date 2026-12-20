@@ -40,14 +40,29 @@ export const HERO_GROUPS = packCollisionGroups(
     COLLISION_GROUP_HERO
 );
 
+export type ChunkBodyKind = 'block' | 'shard' | 'compound' | 'subchunk';
+
+export interface CompoundShardPart {
+  shardId: number;
+  localPos: { x: number; y: number; z: number };
+  hullVertices?: Float32Array;
+  halfExtents: { x: number; y: number; z: number };
+  massKg: number;
+}
+
 export interface DynamicChunkRecord {
   blockIdx: number;
+  kind: ChunkBodyKind;
+  massKg: number;
   body: RAPIER.RigidBody;
   collider: RAPIER.Collider;
+  colliders: RAPIER.Collider[];
   thrown: boolean;
   thrownAge: number;
   lastImpactAt: number;
   slowFrames: number;
+  prevSpeed: number;
+  compoundParts?: CompoundShardPart[];
 }
 
 export interface FreezeLogEntry {
@@ -59,8 +74,13 @@ export interface FreezeLogEntry {
 
 export interface PhysicsImpactEvent {
   blockIdx: number;
+  kind: ChunkBodyKind;
   magnitude: number;
+  speed: number;
+  massKg: number;
+  hitWorld: boolean;
   pos: { x: number; y: number; z: number };
+  vel: { x: number; y: number; z: number };
   thrown: boolean;
 }
 
@@ -88,10 +108,20 @@ export class RapierPhysicsWorld {
   private readonly proceduralMonumentBodies: RAPIER.RigidBody[] = [];
   private readonly proceduralGateBodies: RAPIER.RigidBody[] = [];
   private heldBlockIdx: number | null = null;
+  private maxActiveDynamicChunks: number = PHYSICS.maxActiveDynamicChunks;
+  private persistentFrozenRubble = false;
   private onChunkDespawned: ((blockIdx: number) => void) | null = null;
 
   setChunkDespawnListener(cb: (blockIdx: number) => void): void {
     this.onChunkDespawned = cb;
+  }
+
+  setMaxActiveDynamicChunks(cap: number): void {
+    this.maxActiveDynamicChunks = Math.max(16, Math.floor(cap));
+  }
+
+  setPersistentFrozenRubble(enabled: boolean): void {
+    this.persistentFrozenRubble = enabled;
   }
 
   async init(
@@ -282,10 +312,39 @@ export class RapierPhysicsWorld {
     return null;
   }
 
-  private despawnChunk(blockIdx: number): void {
+  private buildDebrisColliderDesc(
+    halfExtents: { x: number; y: number; z: number },
+    massKg: number,
+    hullVertices?: Float32Array
+  ): RAPIER.ColliderDesc {
+    let colDesc: RAPIER.ColliderDesc | null = null;
+    if (hullVertices && hullVertices.length >= 12) {
+      colDesc = RAPIER.ColliderDesc.convexHull(hullVertices);
+    }
+    if (!colDesc) {
+      colDesc = RAPIER.ColliderDesc.cuboid(
+        Math.max(0.02, halfExtents.x),
+        Math.max(0.02, halfExtents.y),
+        Math.max(0.02, halfExtents.z)
+      );
+    }
+    // Debris collides with WORLD and DEBRIS (and hero), NEVER with EXCAVATOR
+    return colDesc
+      .setRestitution(PHYSICS.chunkRestitution)
+      .setFriction(PHYSICS.chunkFriction)
+      .setMass(Math.max(0.25, massKg))
+      .setCollisionGroups(DEBRIS_GROUPS)
+      .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS)
+      .setContactForceEventThreshold(45.0);
+  }
+
+  /** Remove a body cleanly without invoking the grid despawn listener (used for fracture/split) */
+  removeBody(blockIdx: number): void {
     const rec = this.dynamicChunks.get(blockIdx);
     if (!rec || !this.world) return;
-    this.colliderToBlock.delete(rec.collider.handle);
+    for (const c of rec.colliders) {
+      this.colliderToBlock.delete(c.handle);
+    }
     this.world.removeRigidBody(rec.body);
     this.dynamicChunks.delete(blockIdx);
     const ai = this.activeQueue.indexOf(blockIdx);
@@ -293,6 +352,11 @@ export class RapierPhysicsWorld {
     const si = this.settledQueue.indexOf(blockIdx);
     if (si >= 0) this.settledQueue.splice(si, 1);
     if (this.heldBlockIdx === blockIdx) this.heldBlockIdx = null;
+  }
+
+  private despawnChunk(blockIdx: number): void {
+    if (!this.dynamicChunks.has(blockIdx) || !this.world) return;
+    this.removeBody(blockIdx);
     this.onChunkDespawned?.(blockIdx);
   }
 
@@ -300,13 +364,14 @@ export class RapierPhysicsWorld {
    * Safe freeze budget:
    * - Only freeze chunks that are sleeping OR moving < 0.4 m/s for 20 consecutive frames.
    *   No height restriction: chunks resting on the plinth or steps are legitimately settled.
-   * - If none are eligible, allow active dynamic count up to 1.5x maxActiveDynamicChunks.
-   * - Beyond 1.5x, despawn the oldest settled chunk (and hide its instance matrix).
+   * - In persistentFrozenRubble mode (Voronoi pack), settled rubble stays visible as Fixed
+   *   and wakeable via pickChunk()/grabChunk() without despawning/vanishing.
+   * - In legacy grid mode, beyond 1.5x maxActiveDynamicChunks, despawn the oldest settled chunk.
    * - Note: frozen bricks keep DEBRIS collision groups and are intentionally ghosted by the
    *   excavator tracks (EXCAVATOR -> WORLD only) so packed rubble seams never stall the crawler.
    */
   private enforceActiveBudget(forSpawn = false): void {
-    const softCap = PHYSICS.maxActiveDynamicChunks;
+    const softCap = this.maxActiveDynamicChunks;
     const hardCap = Math.floor(softCap * 1.5);
     const freezeTarget = forSpawn ? softCap - 1 : softCap;
 
@@ -339,10 +404,8 @@ export class RapierPhysicsWorld {
       }
     }
 
-    // 2. Only when spawning beyond hardCap (1.5x), despawn oldest settled chunk first,
-    //    and if activeQueue still reaches hardCap, despawn oldest non-held dynamic chunk
-    //    so active dynamic count never exceeds hardCap and no airborne chunk is ever frozen.
-    if (forSpawn && this.activeQueue.length >= hardCap) {
+    // 2. Legacy grid hard cap despawn (Voronoi mode keeps frozen rubble persistent instead of despawning)
+    if (!this.persistentFrozenRubble && forSpawn && this.activeQueue.length >= hardCap) {
       if (this.settledQueue.length > 0) {
         this.despawnChunk(this.settledQueue[0]);
       }
@@ -409,14 +472,14 @@ export class RapierPhysicsWorld {
       }
 
       const effSpeed = Math.max(speed, tangSpeed * 0.7);
-      const pushScale = PHYSICS.chunkMass * Math.min(3.5, 1.4 + effSpeed * 0.65);
+      const pushScale = rec.massKg * Math.min(3.5, 1.4 + effSpeed * 0.65);
 
       rec.body.wakeUp();
       rec.slowFrames = 0;
       rec.body.applyImpulse(
         {
           x: (rx * 0.8 + fx * 0.55 + tx * 0.6) * pushScale,
-          y: PHYSICS.chunkMass * (0.45 + Math.random() * 0.35),
+          y: rec.massKg * (0.45 + Math.random() * 0.35),
           z: (rz * 0.8 + fz * 0.55 + tz * 0.6) * pushScale,
         },
         true
@@ -441,18 +504,54 @@ export class RapierPhysicsWorld {
     };
   }
 
+  getBodyStats(): {
+    dynamic: number;
+    fixed: number;
+    total: number;
+    compounds: number;
+    subChunks: number;
+    freezeCount: number;
+  } {
+    let dynamic = 0;
+    let fixed = 0;
+    let compounds = 0;
+    let subChunks = 0;
+    for (const rec of this.dynamicChunks.values()) {
+      if (rec.body.isDynamic()) dynamic++;
+      else fixed++;
+      if (rec.kind === 'compound') compounds++;
+      if (rec.kind === 'subchunk') subChunks++;
+    }
+    return {
+      dynamic,
+      fixed,
+      total: this.dynamicChunks.size,
+      compounds,
+      subChunks,
+      freezeCount: this.freezeLog.length,
+    };
+  }
+
   spawnDynamicChunk(
     blockIdx: number,
     pos: { x: number; y: number; z: number },
     quat: { x: number; y: number; z: number; w: number },
     halfExtents: { x: number; y: number; z: number },
     impulse: { x: number; y: number; z: number },
-    angVel: { x: number; y: number; z: number }
-  ): void {
-    if (!this.world || this.dynamicChunks.has(blockIdx)) return;
+    angVel: { x: number; y: number; z: number },
+    opts?: {
+      hullVertices?: Float32Array;
+      massKg?: number;
+      kind?: ChunkBodyKind;
+      linvel?: { x: number; y: number; z: number };
+      skipBudget?: boolean;
+    }
+  ): boolean {
+    if (!this.world || this.dynamicChunks.has(blockIdx)) return false;
 
-    this.enforceActiveBudget(true);
+    if (!opts?.skipBudget) this.enforceActiveBudget(true);
 
+    const massKg = opts?.massKg ?? PHYSICS.chunkMass;
     const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(pos.x, pos.y, pos.z)
       .setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w })
@@ -461,30 +560,167 @@ export class RapierPhysicsWorld {
       .setCanSleep(true);
     const body = this.world.createRigidBody(bodyDesc);
 
-    // Debris collides with WORLD and DEBRIS (and hero default), NEVER with EXCAVATOR
-    const colDesc = RAPIER.ColliderDesc.cuboid(halfExtents.x, halfExtents.y, halfExtents.z)
-      .setRestitution(PHYSICS.chunkRestitution)
-      .setFriction(PHYSICS.chunkFriction)
-      .setMass(PHYSICS.chunkMass)
-      .setCollisionGroups(DEBRIS_GROUPS)
-      .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS)
-      .setContactForceEventThreshold(45.0);
+    const colDesc = this.buildDebrisColliderDesc(halfExtents, massKg, opts?.hullVertices);
     const collider = this.world.createCollider(colDesc, body);
 
-    body.applyImpulse(impulse, true);
+    if (opts?.linvel) body.setLinvel(opts.linvel, true);
+    if (impulse.x !== 0 || impulse.y !== 0 || impulse.z !== 0) {
+      body.applyImpulse(impulse, true);
+    }
     body.setAngvel(angVel, true);
 
+    const lv0 = body.linvel();
     this.dynamicChunks.set(blockIdx, {
       blockIdx,
+      kind: opts?.kind ?? 'block',
+      massKg,
       body,
       collider,
+      colliders: [collider],
       thrown: false,
       thrownAge: 0,
       lastImpactAt: 0,
       slowFrames: 0,
+      prevSpeed: Math.hypot(lv0.x, lv0.y, lv0.z),
     });
     this.colliderToBlock.set(collider.handle, blockIdx);
     this.activeQueue.push(blockIdx);
+    return true;
+  }
+
+  /**
+   * Spawn a bonded multi-shard cluster as one dynamic RigidBody with compound convexHull colliders.
+   * Split into individual shard bodies via `splitCompound(clusterId)` on first high-impulse contact.
+   */
+  spawnCompoundCluster(
+    clusterId: number,
+    parts: CompoundShardPart[],
+    center: { x: number; y: number; z: number },
+    quat: { x: number; y: number; z: number; w: number },
+    impulse: { x: number; y: number; z: number },
+    angVel: { x: number; y: number; z: number }
+  ): boolean {
+    if (!this.world || parts.length === 0 || this.dynamicChunks.has(clusterId)) return false;
+
+    this.enforceActiveBudget(true);
+
+    const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
+      .setTranslation(center.x, center.y, center.z)
+      .setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w })
+      .setLinearDamping(0.16)
+      .setAngularDamping(0.38)
+      .setCanSleep(true);
+    const body = this.world.createRigidBody(bodyDesc);
+
+    const colliders: RAPIER.Collider[] = [];
+    let totalMass = 0;
+    for (const part of parts) {
+      const colDesc = this.buildDebrisColliderDesc(part.halfExtents, part.massKg, part.hullVertices)
+        .setTranslation(part.localPos.x, part.localPos.y, part.localPos.z);
+      const col = this.world.createCollider(colDesc, body);
+      colliders.push(col);
+      this.colliderToBlock.set(col.handle, clusterId);
+      totalMass += Math.max(0.25, part.massKg);
+    }
+
+    body.applyImpulse(impulse, true);
+    body.setAngvel(angVel, true);
+
+    const lv0 = body.linvel();
+    this.dynamicChunks.set(clusterId, {
+      blockIdx: clusterId,
+      kind: 'compound',
+      massKg: totalMass,
+      body,
+      collider: colliders[0],
+      colliders,
+      thrown: false,
+      thrownAge: 0,
+      lastImpactAt: 0,
+      slowFrames: 0,
+      prevSpeed: Math.hypot(lv0.x, lv0.y, lv0.z),
+      compoundParts: parts,
+    });
+    this.activeQueue.push(clusterId);
+    return true;
+  }
+
+  /**
+   * Break a compound cluster body into individual dynamic shard bodies inheriting its pose & velocity.
+   * Returns spawned shard descriptors so the visual layer swaps the compound group for shard meshes.
+   */
+  splitCompound(
+    clusterId: number,
+    scatterSpeed = 1.65
+  ): Array<{
+    shardId: number;
+    pos: { x: number; y: number; z: number };
+    quat: { x: number; y: number; z: number; w: number };
+  }> {
+    const rec = this.dynamicChunks.get(clusterId);
+    if (!rec || rec.kind !== 'compound' || !rec.compoundParts || !this.world) return [];
+
+    const cPos = rec.body.translation();
+    const cRot = rec.body.rotation();
+    const cVel = rec.body.linvel();
+    const cAng = rec.body.angvel();
+    const parts = rec.compoundParts;
+    const wasHeld = this.heldBlockIdx === clusterId;
+
+    this.removeBody(clusterId);
+    if (wasHeld) this.heldBlockIdx = null;
+
+    // Rotate localPos by quaternion cRot without extra allocation
+    const qx = cRot.x, qy = cRot.y, qz = cRot.z, qw = cRot.w;
+    const out: Array<{
+      shardId: number;
+      pos: { x: number; y: number; z: number };
+      quat: { x: number; y: number; z: number; w: number };
+    }> = [];
+
+    for (const part of parts) {
+      const lx = part.localPos.x, ly = part.localPos.y, lz = part.localPos.z;
+      const ix = qw * lx + qy * lz - qz * ly;
+      const iy = qw * ly + qz * lx - qx * lz;
+      const iz = qw * lz + qx * ly - qy * lx;
+      const iw = -qx * lx - qy * ly - qz * lz;
+      const rx = ix * qw + iw * -qx + iy * -qz - iz * -qy;
+      const ry = iy * qw + iw * -qy + iz * -qx - ix * -qz;
+      const rz = iz * qw + iw * -qz + ix * -qy - iy * -qx;
+
+      const worldPos = { x: cPos.x + rx, y: cPos.y + ry, z: cPos.z + rz };
+      const rLen = Math.hypot(rx, ry, rz) || 1;
+      const sMult = scatterSpeed * (0.6 + Math.random() * 0.75);
+      const linvel = {
+        x: cVel.x * 0.65 + (rx / rLen) * sMult + (Math.random() - 0.5) * 0.9,
+        y: Math.max(0.6, Math.abs(cVel.y) * 0.35 + 0.55 + Math.random() * 1.1),
+        z: cVel.z * 0.65 + (rz / rLen) * sMult + (Math.random() - 0.5) * 0.9,
+      };
+      const angvel = {
+        x: cAng.x + (Math.random() - 0.5) * 5.0,
+        y: cAng.y + (Math.random() - 0.5) * 5.0,
+        z: cAng.z + (Math.random() - 0.5) * 5.0,
+      };
+
+      const ok = this.spawnDynamicChunk(
+        part.shardId,
+        worldPos,
+        { x: qx, y: qy, z: qz, w: qw },
+        part.halfExtents,
+        { x: 0, y: 0, z: 0 },
+        angvel,
+        {
+          hullVertices: part.hullVertices,
+          massKg: part.massKg,
+          kind: 'shard',
+          linvel,
+        }
+      );
+      if (ok) {
+        out.push({ shardId: part.shardId, pos: worldPos, quat: { x: qx, y: qy, z: qz, w: qw } });
+      }
+    }
+    return out;
   }
 
   /** Raycast to find a grabbable rubble chunk within reach (reactivates frozen chunks if grabbed) */
@@ -619,6 +855,16 @@ export class RapierPhysicsWorld {
     if (!this.world || !this.eventQueue) return impacts;
 
     const now = performance.now();
+    // Capture pre-step speed so contact force events see the true impact speed
+    for (const rec of this.dynamicChunks.values()) {
+      if (!rec.body.isDynamic() || rec.body.isSleeping()) {
+        rec.prevSpeed = 0;
+        continue;
+      }
+      const lv = rec.body.linvel();
+      rec.prevSpeed = Math.hypot(lv.x, lv.y, lv.z);
+    }
+
     this.world.step(this.eventQueue);
 
     // Update per-chunk slow-frame counter (used by safe freeze) & thrown timeout
@@ -645,11 +891,11 @@ export class RapierPhysicsWorld {
     }
 
     // Drain eligible settled chunks whenever over soft budget
-    if (this.activeQueue.length >= PHYSICS.maxActiveDynamicChunks) {
+    if (this.activeQueue.length >= this.maxActiveDynamicChunks) {
       this.enforceActiveBudget(false);
     }
 
-    // Drain Rapier contact force events for impact-scaled audio & dust puffs
+    // Drain Rapier contact force events for impact-scaled audio, dust puffs, splits & fracture
     this.eventQueue.drainContactForceEvents((ev) => {
       const mag = ev.totalForceMagnitude();
       if (mag < 38.0) return;
@@ -665,10 +911,17 @@ export class RapierPhysicsWorld {
       rec.lastImpactAt = now;
 
       const t = rec.body.translation();
+      const lv = rec.body.linvel();
+      const curSpd = Math.hypot(lv.x, lv.y, lv.z);
       impacts.push({
         blockIdx,
+        kind: rec.kind,
         magnitude: mag,
+        speed: Math.max(curSpd, rec.prevSpeed),
+        massKg: rec.massKg,
+        hitWorld: b1 === undefined || b2 === undefined,
         pos: { x: t.x, y: t.y, z: t.z },
+        vel: { x: lv.x, y: lv.y, z: lv.z },
         thrown: rec.thrown,
       });
     });
