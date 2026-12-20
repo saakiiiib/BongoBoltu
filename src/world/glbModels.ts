@@ -1,0 +1,308 @@
+import * as THREE from 'three';
+import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MAIN_GATE, MURAL } from '../config';
+
+export interface BoxColliderDef {
+  name: string;
+  center: [number, number, number];
+  halfExtents: [number, number, number];
+  yaw: number;
+}
+
+export interface WalkObstacleDef {
+  id: string;
+  x: number;
+  z: number;
+  polygon?: [number, number][];
+  radius?: number;
+}
+
+export interface WorldGlbPlacement {
+  root: THREE.Group;
+  colliders: BoxColliderDef[];
+  walkObstacles: WalkObstacleDef[];
+  mixer?: THREE.AnimationMixer;
+  clipNames: string[];
+}
+
+export const WORLD_PLACEMENTS = {
+  mainGate: { x: MAIN_GATE.x, y: 0, z: MAIN_GATE.z, yaw: MAIN_GATE.yaw, scale: 1.0 },
+  mainGateSurroundings: { x: MAIN_GATE.x, y: 0, z: MAIN_GATE.z, yaw: MAIN_GATE.yaw, scale: 1.0 },
+  dianaChattar: { x: MURAL.centerX, y: 0, z: MURAL.centerZ, yaw: 0, scale: 1.0 },
+  // Offset mural-structure.glb so its Tile front (local z = +0.34, back +0.08) matches our 1536 blocks at MURAL.frontX/Z
+  muralStructure: {
+    x: MURAL.frontX - 0.21 * Math.sin(MURAL.yaw),
+    y: 0,
+    z: MURAL.frontZ - 0.21 * Math.cos(MURAL.yaw),
+    yaw: MURAL.yaw,
+    scale: 1.0,
+    portraitBaseY: 2.50, // exact bottom of frame opening inside mural-structure.glb (2.50..10.42 = 7.92 m)
+  },
+  // Parked cleanly beside the south-east plaza apron of Diana Chattar, facing toward the mural portrait
+  excavator: {
+    x: 272.2,
+    y: 0.015, // GLB min.y is -0.015 so tracks rest flush at y = 0
+    z: -49.6,
+    yaw: Math.atan2(MURAL.frontX - 272.2, MURAL.frontZ - (-49.6)), // local +Z boom points toward mural
+    scale: 1.0,
+  },
+} as const;
+
+const loader = new GLTFLoader();
+
+export function loadGlbSafe(url: string): Promise<GLTF | null> {
+  return new Promise((resolve) => {
+    loader.load(
+      url,
+      (gltf) => resolve(gltf),
+      undefined,
+      (err) => {
+        console.warn(`[GLB] Failed to load ${url}; keeping fallback.`, err);
+        resolve(null);
+      }
+    );
+  });
+}
+
+function tuneGlbMeshes(
+  sceneRoot: THREE.Object3D,
+  opts: {
+    hidePattern?: RegExp;
+    castShadow?: boolean;
+    receiveShadow?: boolean;
+    onMesh?: (mesh: THREE.Mesh) => void;
+  }
+): void {
+  sceneRoot.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (opts.hidePattern && opts.hidePattern.test(obj.name)) {
+      obj.visible = false;
+      return;
+    }
+    obj.castShadow = opts.castShadow ?? true;
+    obj.receiveShadow = opts.receiveShadow ?? true;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const m of mats) {
+      if (m instanceof THREE.MeshStandardMaterial) {
+        if (m.metalness > 0.4 || m.roughness < 0.35) {
+          m.envMapIntensity = Math.max(m.envMapIntensity, 1.15);
+        } else {
+          m.envMapIntensity = Math.max(m.envMapIntensity, 0.45);
+        }
+      }
+    }
+    opts.onMesh?.(obj);
+  });
+}
+
+/**
+ * Extract rotated Rapier box colliders + optional XZ walkability polygons directly from
+ * a GLB's local `COL_*` mesh nodes before placing the wrapper at world yaw.
+ */
+function extractLocalColliders(
+  modelScene: THREE.Object3D,
+  worldPos: { x: number; y: number; z: number },
+  worldYaw: number,
+  skipPattern?: RegExp,
+  walkFilter?: (name: string) => boolean
+): { colliders: BoxColliderDef[]; walkObstacles: WalkObstacleDef[] } {
+  const colliders: BoxColliderDef[] = [];
+  const walkObstacles: WalkObstacleDef[] = [];
+
+  // Measure COL_* meshes strictly in model-local space (zero wrapper transform)
+  modelScene.updateMatrixWorld(true);
+  const cY = Math.cos(worldYaw);
+  const sY = Math.sin(worldYaw);
+  const tmpBox = new THREE.Box3();
+  const tmpCenter = new THREE.Vector3();
+  const tmpSize = new THREE.Vector3();
+
+  modelScene.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (!/^COL_/i.test(obj.name)) return;
+    obj.visible = false;
+    if (skipPattern && skipPattern.test(obj.name)) return;
+
+    tmpBox.setFromObject(obj);
+    if (tmpBox.isEmpty()) return;
+    tmpBox.getCenter(tmpCenter);
+    tmpBox.getSize(tmpSize);
+
+    const hx = Math.max(0.05, tmpSize.x * 0.5);
+    const hy = Math.max(0.05, tmpSize.y * 0.5);
+    const hz = Math.max(0.05, tmpSize.z * 0.5);
+
+    const wx = worldPos.x + tmpCenter.x * cY + tmpCenter.z * sY;
+    const wy = worldPos.y + tmpCenter.y;
+    const wz = worldPos.z - tmpCenter.x * sY + tmpCenter.z * cY;
+
+    colliders.push({
+      name: obj.name,
+      center: [wx, wy, wz],
+      halfExtents: [hx, hy, hz],
+      yaw: worldYaw,
+    });
+
+    if (walkFilter && walkFilter(obj.name)) {
+      const corners: [number, number][] = [
+        [-hx, -hz],
+        [hx, -hz],
+        [hx, hz],
+        [-hx, hz],
+      ].map(([u, v]) => [wx + u * cY + v * sY, wz - u * sY + v * cY]);
+      corners.push([...corners[0]]);
+      walkObstacles.push({
+        id: obj.name,
+        x: wx,
+        z: wz,
+        polygon: corners,
+      });
+    }
+  });
+
+  return { colliders, walkObstacles };
+}
+
+export async function loadMainGateGlb(): Promise<WorldGlbPlacement | null> {
+  const gltf = await loadGlbSafe('assets/models/main-gate.glb');
+  if (!gltf) return null;
+  const p = WORLD_PLACEMENTS.mainGate;
+  const { colliders, walkObstacles } = extractLocalColliders(
+    gltf.scene,
+    p,
+    p.yaw,
+    undefined,
+    () => true
+  );
+  tuneGlbMeshes(gltf.scene, { hidePattern: /^COL_/i, castShadow: true, receiveShadow: true });
+
+  const root = new THREE.Group();
+  root.name = 'main-gate-glb';
+  root.position.set(p.x, p.y, p.z);
+  root.rotation.y = p.yaw;
+  root.add(gltf.scene);
+
+  return { root, colliders, walkObstacles, clipNames: gltf.animations.map((a) => a.name) };
+}
+
+export async function loadMainGateSurroundingsGlb(): Promise<WorldGlbPlacement | null> {
+  const gltf = await loadGlbSafe('assets/models/main-gate-surroundings.glb');
+  if (!gltf) return null;
+  const p = WORLD_PLACEMENTS.mainGateSurroundings;
+  const { colliders, walkObstacles } = extractLocalColliders(
+    gltf.scene,
+    p,
+    p.yaw,
+    /^COL_ground_floor$/i,
+    (name) => /^COL_(boundary_wall|krishnachura_island)/i.test(name)
+  );
+  tuneGlbMeshes(gltf.scene, {
+    hidePattern: /^COL_/i,
+    castShadow: true,
+    receiveShadow: true,
+    onMesh: (m) => {
+      // Avoid floor planes casting self-shadows
+      if (/^Floor_|^Highway_Shoulder/i.test(m.name)) m.castShadow = false;
+    },
+  });
+
+  const root = new THREE.Group();
+  root.name = 'main-gate-surroundings-glb';
+  root.position.set(p.x, p.y, p.z);
+  root.rotation.y = p.yaw;
+  root.add(gltf.scene);
+
+  return { root, colliders, walkObstacles, clipNames: gltf.animations.map((a) => a.name) };
+}
+
+export async function loadDianaChattarGlb(): Promise<WorldGlbPlacement | null> {
+  const gltf = await loadGlbSafe('assets/models/diana-chattar.glb');
+  if (!gltf) return null;
+  const p = WORLD_PLACEMENTS.dianaChattar;
+  const { colliders, walkObstacles } = extractLocalColliders(
+    gltf.scene,
+    p,
+    p.yaw,
+    /^COL_Diana_Ground$/i,
+    (name) => /^COL_(Bench|LampPost|TreeTrunk)/i.test(name)
+  );
+  tuneGlbMeshes(gltf.scene, {
+    // Hide duplicate mural apron/plinth inside diana-chattar.glb so mural-structure.glb owns the monument cleanly
+    hidePattern: /^(COL_|Diana_Mural_WhitePlinthDeck|Diana_Mural_TerracottaApron)/i,
+    castShadow: true,
+    receiveShadow: true,
+    onMesh: (m) => {
+      if (/Asphalt|Lawn|Grass|Walkway|Dropoff/i.test(m.name)) m.castShadow = false;
+      // Drop Island 1 flat lawn slightly beneath mural-structure Step 1 top (y = 0.20) to eliminate Z-fighting
+      if (m.name === 'Diana_Island1_Lawn') {
+        m.position.y -= 0.04;
+      }
+    },
+  });
+
+  const root = new THREE.Group();
+  root.name = 'diana-chattar-glb';
+  root.position.set(p.x, p.y, p.z);
+  root.rotation.y = p.yaw;
+  root.add(gltf.scene);
+
+  return { root, colliders, walkObstacles, clipNames: gltf.animations.map((a) => a.name) };
+}
+
+export async function loadMuralStructureGlb(): Promise<WorldGlbPlacement | null> {
+  const gltf = await loadGlbSafe('assets/models/mural-structure.glb');
+  if (!gltf) return null;
+  const p = WORLD_PLACEMENTS.muralStructure;
+  const { colliders, walkObstacles } = extractLocalColliders(
+    gltf.scene,
+    p,
+    p.yaw,
+    undefined,
+    (name) => /^COL_Mural_Plinth_Tier1$/i.test(name)
+  );
+  tuneGlbMeshes(gltf.scene, {
+    // Keep Mural_Rebar visible behind shattered blocks! Hide static tiles, backing slab & prefab anchor
+    hidePattern: /^(COL_|Mural_Tile_|Mural_Backing|Rubble_Prefab)/i,
+    castShadow: true,
+    receiveShadow: true,
+  });
+
+  const root = new THREE.Group();
+  root.name = 'mural-structure-glb';
+  root.position.set(p.x, p.y, p.z);
+  root.rotation.y = p.yaw;
+  root.add(gltf.scene);
+
+  return { root, colliders, walkObstacles, clipNames: gltf.animations.map((a) => a.name) };
+}
+
+export async function loadExcavatorGlb(): Promise<WorldGlbPlacement | null> {
+  const gltf = await loadGlbSafe('assets/models/beco-excavator.glb');
+  if (!gltf) return null;
+  const p = WORLD_PLACEMENTS.excavator;
+  const { colliders, walkObstacles } = extractLocalColliders(
+    gltf.scene,
+    p,
+    p.yaw,
+    undefined,
+    (name) => /^COL_Beco_(Tracks|House)$/i.test(name)
+  );
+  tuneGlbMeshes(gltf.scene, { hidePattern: /^COL_/i, castShadow: true, receiveShadow: true });
+
+  const root = new THREE.Group();
+  root.name = 'beco-excavator-glb';
+  root.position.set(p.x, p.y, p.z);
+  root.rotation.y = p.yaw;
+  root.add(gltf.scene);
+
+  let mixer: THREE.AnimationMixer | undefined;
+  const clipNames = gltf.animations.map((a) => a.name);
+  if (gltf.animations.length > 0) {
+    mixer = new THREE.AnimationMixer(gltf.scene);
+    const idleClip = gltf.animations.find((a) => /idle/i.test(a.name)) ?? gltf.animations[0];
+    const action = mixer.clipAction(idleClip);
+    action.play();
+  }
+
+  return { root, colliders, walkObstacles, mixer, clipNames };
+}

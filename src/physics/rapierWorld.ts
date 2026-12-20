@@ -33,6 +33,8 @@ export class RapierPhysicsWorld {
   public readonly dynamicChunks = new Map<number, DynamicChunkRecord>();
   private readonly colliderToBlock = new Map<number, number>();
   private readonly activeQueue: number[] = [];
+  private readonly proceduralMonumentBodies: RAPIER.RigidBody[] = [];
+  private readonly proceduralGateBodies: RAPIER.RigidBody[] = [];
   private heldBlockIdx: number | null = null;
 
   async init(
@@ -70,6 +72,7 @@ export class RapierPhysicsWorld {
             .setRestitution(0.18),
           body
         );
+        this.proceduralMonumentBodies.push(body);
       }
     } else {
       const plinthBody = this.world.createRigidBody(
@@ -81,6 +84,7 @@ export class RapierPhysicsWorld {
         RAPIER.ColliderDesc.cuboid(4.5, (MURAL.stepH + MURAL.plinthH) / 2, 2.3).setFriction(0.8),
         plinthBody
       );
+      this.proceduralMonumentBodies.push(plinthBody);
     }
 
     // Main Gate pier/pavilion fixed colliders so thrown rubble bounces off real arches
@@ -103,6 +107,7 @@ export class RapierPhysicsWorld {
         RAPIER.RigidBodyDesc.fixed().setTranslation(wx, p.ly, wz).setRotation(gateQ)
       );
       this.world.createCollider(RAPIER.ColliderDesc.cuboid(p.hx, p.hy, p.hz).setFriction(0.75), b);
+      this.proceduralGateBodies.push(b);
     }
 
     // Invisible walkable corridor boundary walls (walking limited, whole campus viewable)
@@ -122,6 +127,42 @@ export class RapierPhysicsWorld {
         this.world.createCollider(RAPIER.ColliderDesc.cuboid(0.25, 2.5, len / 2), wallBody);
       }
     }
+  }
+
+  /** Remove procedural monument colliders once mural-structure.glb COL_* colliders take over */
+  clearProceduralMonumentColliders(): void {
+    if (!this.world) return;
+    for (const b of this.proceduralMonumentBodies) this.world.removeRigidBody(b);
+    this.proceduralMonumentBodies.length = 0;
+  }
+
+  /** Remove procedural Main Gate colliders once main-gate.glb COL_* colliders take over */
+  clearProceduralGateColliders(): void {
+    if (!this.world) return;
+    for (const b of this.proceduralGateBodies) this.world.removeRigidBody(b);
+    this.proceduralGateBodies.length = 0;
+  }
+
+  /** Dynamically register fixed box colliders extracted from loaded GLB COL_* meshes */
+  addFixedBoxCollider(
+    center: [number, number, number],
+    halfExtents: [number, number, number],
+    yaw: number,
+    friction = 0.78,
+    restitution = 0.16
+  ): void {
+    if (!this.world) return;
+    const body = this.world.createRigidBody(
+      RAPIER.RigidBodyDesc.fixed()
+        .setTranslation(center[0], center[1], center[2])
+        .setRotation(this.yawToQuat(yaw))
+    );
+    this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(halfExtents[0], halfExtents[1], halfExtents[2])
+        .setFriction(friction)
+        .setRestitution(restitution),
+      body
+    );
   }
 
   private yawToQuat(yaw: number): { x: number; y: number; z: number; w: number } {

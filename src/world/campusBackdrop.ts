@@ -50,17 +50,17 @@ function addDistantMonument(group, m, mat) {
 export function buildCampusBackdrop(scene, mapData) {
   const group = new THREE.Group();
 
-  // Campus ground plane
+  // Campus ground plane (lowered to -0.05 so main-gate-surroundings.glb & diana-chattar.glb roads sit cleanly above)
   const ground = new THREE.Mesh(
     new THREE.PlaneGeometry(900, 900),
     new THREE.MeshStandardMaterial({ color: 0x4b6939, roughness: 0.95, envMapIntensity: 0.25 })
   );
   ground.rotation.x = -Math.PI / 2;
-  ground.position.set(280, 0, -60);
+  ground.position.set(280, -0.05, -60);
   ground.receiveShadow = true;
   group.add(ground);
 
-  // OSM greens (Diana Chattar, lawns) — kept low so roads & gate approach sit cleanly above
+  // OSM greens (Diana Chattar, lawns) — kept low below GLB roads/lawns to prevent Z-fighting
   const greenMat = new THREE.MeshStandardMaterial({ color: 0x3e6230, roughness: 0.92, envMapIntensity: 0.22 });
   for (const g of mapData.backdrop.greens || []) {
     if (g.points.length < 3) continue;
@@ -68,12 +68,12 @@ export function buildCampusBackdrop(scene, mapData) {
     g.points.forEach(([x, z], i) => (i === 0 ? shape.moveTo(x, -z) : shape.lineTo(x, -z)));
     const mesh = new THREE.Mesh(new THREE.ShapeGeometry(shape), greenMat);
     mesh.rotation.x = -Math.PI / 2;
-    mesh.position.y = 0.012;
+    mesh.position.y = -0.03;
     mesh.receiveShadow = true;
     group.add(mesh);
   }
 
-  // OSM roads (top surface = 0.035 m so Main Gate textured asphalt at y = 0.049 never Z-fights!)
+  // OSM roads (top surface = -0.01 m so Diana Chattar (0.004) & Main Gate Surroundings (0.008..0.012) sit cleanly above!)
   const roadMat = new THREE.MeshStandardMaterial({ color: 0x5c626b, roughness: 0.88, envMapIntensity: 0.25 });
   for (const r of mapData.backdrop.roads || []) {
     const width = r.highway === 'trunk' ? 9.5 : 6.2;
@@ -83,7 +83,7 @@ export function buildCampusBackdrop(scene, mapData) {
       const len = Math.hypot(x1 - x0, z1 - z0);
       if (len < 0.2) continue;
       const seg = new THREE.Mesh(new THREE.BoxGeometry(width, 0.04, len + width * 0.45), roadMat);
-      seg.position.set((x0 + x1) / 2, 0.015, (z0 + z1) / 2);
+      seg.position.set((x0 + x1) / 2, -0.03, (z0 + z1) / 2);
       seg.rotation.y = Math.atan2(x1 - x0, z1 - z0);
       seg.receiveShadow = true;
       group.add(seg);

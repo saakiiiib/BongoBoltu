@@ -47,6 +47,7 @@ export class MuralDestructionGrid {
   private readonly activeDrips: PaintDrip[] = [];
   private readonly wetGridW = 64;
   private readonly wetGridH = 96;
+  private portraitBaseY = MURAL.stepH + MURAL.plinthH;
 
   constructor(scene: THREE.Scene, physicsWorld: RapierPhysicsWorld) {
     this.physics = physicsWorld;
@@ -290,10 +291,18 @@ export class MuralDestructionGrid {
       new THREE.PlaneGeometry(MURAL.portraitW, MURAL.portraitH),
       new THREE.MeshBasicMaterial({ visible: false })
     );
-    this.hitPlane.position.set(MURAL.frontX, MURAL.stepH + MURAL.plinthH + MURAL.portraitH / 2, MURAL.frontZ);
+    this.hitPlane.position.set(MURAL.frontX, this.portraitBaseY + MURAL.portraitH / 2, MURAL.frontZ);
     this.hitPlane.rotation.y = MURAL.yaw;
     scene.add(this.hitPlane);
 
+    this.reset();
+  }
+
+  /** Re-anchor portrait vertical base (e.g. y = 2.50 m when mural-structure.glb replaces procedural plinth) */
+  setPortraitBaseY(baseY: number): void {
+    if (Math.abs(this.portraitBaseY - baseY) < 1e-4) return;
+    this.portraitBaseY = baseY;
+    this.hitPlane.position.y = baseY + MURAL.portraitH / 2;
     this.reset();
   }
 
@@ -313,7 +322,7 @@ export class MuralDestructionGrid {
 
     const baseQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), MURAL.yaw);
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(baseQ);
-    const baseY = MURAL.stepH + MURAL.plinthH;
+    const baseY = this.portraitBaseY;
 
     for (let r = 0; r < this.rows; r++) {
       for (let c = 0; c < this.cols; c++) {

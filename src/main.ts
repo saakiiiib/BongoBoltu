@@ -12,6 +12,15 @@ import { MuralDestructionGrid } from './mural/muralGrid';
 import { DebrisAndDustPool } from './effects/debrisAndDust';
 import { SoundEngine } from './audio/soundEngine';
 import { StudentCharacter, type PlayerTool } from './player/studentCharacter';
+import {
+  WORLD_PLACEMENTS,
+  loadDianaChattarGlb,
+  loadExcavatorGlb,
+  loadMainGateGlb,
+  loadMainGateSurroundingsGlb,
+  loadMuralStructureGlb,
+  type WorldGlbPlacement,
+} from './world/glbModels';
 
 interface SimpleCircleObstacle {
   x: number;
@@ -161,8 +170,9 @@ async function boot(): Promise<void> {
 
   // Build world first so monument colliders & gate obstacles feed cleanly into physics & player movement
   const backdrop = buildCampusBackdrop(scene, mapData);
-  const gateObstacles: GatePolygonObstacle[] = backdrop.gateObstacles || [];
-  const monumentObstacles: SimpleCircleObstacle[] = backdrop.monumentObstacles || [];
+  const gateObstacles: GatePolygonObstacle[] = [...(backdrop.gateObstacles || [])];
+  const monumentObstacles: SimpleCircleObstacle[] = [...(backdrop.monumentObstacles || [])];
+  const glbWalkObstacles: GatePolygonObstacle[] = [];
 
   const physics = new RapierPhysicsWorld();
   await physics.init(walkablePoly, backdrop.muralMonument?.colliders || []);
@@ -171,9 +181,76 @@ async function boot(): Promise<void> {
   const vfx = new DebrisAndDustPool(scene);
   const audio = new SoundEngine();
 
-  // Articulated procedural third-person university student + sledgehammer / spray can
+  // Articulated third-person student (renders procedural fallback instantly, swaps in student-hero.glb + tools)
   const student = new StudentCharacter();
   scene.add(student.group);
+
+  // Non-blocking background GLB streaming (all 9 models; game starts immediately with fallbacks)
+  const uiModels = document.getElementById('ui-models')!;
+  const worldMixers: THREE.AnimationMixer[] = [];
+  let loadedGlbCount = 0;
+  const totalGlbs = 9;
+  const markGlbLoaded = (name: string) => {
+    loadedGlbCount++;
+    uiModels.textContent = loadedGlbCount >= totalGlbs ? 'GLB: 9/9 ✓' : `GLB: ${loadedGlbCount}/${totalGlbs}`;
+    if (loadedGlbCount >= totalGlbs) uiModels.style.color = '#86efac';
+    void name;
+  };
+  const registerWorldGlb = (placement: WorldGlbPlacement) => {
+    scene.add(placement.root);
+    for (const c of placement.colliders) {
+      physics.addFixedBoxCollider(c.center, c.halfExtents, c.yaw);
+    }
+    for (const w of placement.walkObstacles) {
+      glbWalkObstacles.push(w);
+    }
+    if (placement.mixer) worldMixers.push(placement.mixer);
+  };
+
+  // Load hero + tool GLBs asynchronously (never blocks start)
+  student.loadGlbAssets((assetName) => {
+    markGlbLoaded(assetName);
+  });
+
+  // Load world GLBs in parallel, swapping out procedural fallbacks only after successful load
+  void loadMainGateGlb().then((res) => {
+    if (!res) return;
+    physics.clearProceduralGateColliders();
+    registerWorldGlb(res);
+    if (backdrop.mainGate?.group) backdrop.mainGate.group.visible = false;
+    // Clear old procedural gate polygon obstacles so GLB COL_* obstacles take over cleanly
+    gateObstacles.length = 0;
+    markGlbLoaded('main-gate.glb');
+  });
+
+  void loadMainGateSurroundingsGlb().then((res) => {
+    if (!res) return;
+    registerWorldGlb(res);
+    markGlbLoaded('main-gate-surroundings.glb');
+  });
+
+  void loadDianaChattarGlb().then((res) => {
+    if (!res) return;
+    registerWorldGlb(res);
+    markGlbLoaded('diana-chattar.glb');
+  });
+
+  void loadMuralStructureGlb().then((res) => {
+    if (!res) return;
+    physics.clearProceduralMonumentColliders();
+    registerWorldGlb(res);
+    if (backdrop.muralMonument?.group) backdrop.muralMonument.group.visible = false;
+    monumentObstacles.length = 0;
+    mural.setPortraitBaseY(WORLD_PLACEMENTS.muralStructure.portraitBaseY);
+    updateUI();
+    markGlbLoaded('mural-structure.glb');
+  });
+
+  void loadExcavatorGlb().then((res) => {
+    if (!res) return;
+    registerWorldGlb(res);
+    markGlbLoaded('beco-excavator.glb');
+  });
 
   // Spawn outside Main Gate facing dead-center through the open arches toward the mural
   const player = {
@@ -233,6 +310,7 @@ async function boot(): Promise<void> {
     if (tool === 'hammer') uiTool.textContent = 'Hammer (1)';
     if (tool === 'spray') uiTool.textContent = 'Spray (2)';
     if (tool === 'hands') uiTool.textContent = 'Hands (3)';
+    if (tool === 'breaker') uiTool.textContent = 'Breaker (4)';
   }
 
   function canWalkTo(nx: number, nz: number): boolean {
@@ -245,18 +323,25 @@ async function boot(): Promise<void> {
         if (pointInExpandedPolygon(nx, nz, obs.polygon, playerRadius)) return false;
       }
     }
+    for (const obs of glbWalkObstacles) {
+      if (obs.radius !== undefined) {
+        if (Math.hypot(nx - obs.x, nz - obs.z) < obs.radius + playerRadius) return false;
+      } else if (obs.polygon && obs.polygon.length >= 4) {
+        if (pointInExpandedPolygon(nx, nz, obs.polygon, playerRadius)) return false;
+      }
+    }
     for (const mo of monumentObstacles) {
       if (Math.hypot(nx - mo.x, nz - mo.z) < mo.radius + playerRadius) return false;
     }
     return true;
   }
 
-  function executeHammerImpact(): void {
+  function executeHammerImpact(power = 1.0): void {
     raycaster.setFromCamera(centerNdc, camera);
     const hits = raycaster.intersectObject(mural.hitPlane);
     if (hits.length > 0 && hits[0].distance < 9.5) {
       const hitPt = hits[0].point;
-      const res = mural.shatterAt(hitPt, 0.58, 2.25);
+      const res = mural.shatterAt(hitPt, 0.58 * power, 2.25 * power);
       const totalLost = res.broken + res.collapsed;
       if (totalLost > 0) {
         audio.playHammerHit(Math.min(1.35, 0.8 + totalLost * 0.04));
@@ -328,6 +413,7 @@ async function boot(): Promise<void> {
     if (e.code === 'Digit1') setTool('hammer');
     if (e.code === 'Digit2') setTool('spray');
     if (e.code === 'Digit3') setTool('hands');
+    if (e.code === 'Digit4') setTool('breaker');
     if (e.code === 'KeyE') {
       colorIdx = (colorIdx + 1) % colors.length;
       sprayColor = colors[colorIdx];
@@ -370,7 +456,9 @@ async function boot(): Promise<void> {
     if (throwHeldChunk()) return;
 
     if (tool === 'hammer') {
-      student.triggerSwing(executeHammerImpact);
+      student.triggerSwing(() => executeHammerImpact(1.0));
+    } else if (tool === 'breaker') {
+      student.triggerSwing(() => executeHammerImpact(1.38));
     } else if (tool === 'spray') {
       trySprayAtCrosshair();
       sprayCooldown = 0.032;
@@ -538,6 +626,7 @@ async function boot(): Promise<void> {
     mural.update(dt);
     mural.syncFromPhysics();
     vfx.update(dt);
+    for (const wm of worldMixers) wm.update(dt);
 
     const dist = Math.max(0, Math.hypot(player.x - MURAL.frontX, player.z - MURAL.frontZ) - 1.5);
     uiDist.textContent = `${dist.toFixed(1)} m`;
