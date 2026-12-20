@@ -897,7 +897,7 @@ export class MuralDestructionGrid {
   syncFromPhysics(): void {
     let dirty = false;
     for (const [idx, { body }] of this.physics.dynamicChunks.entries()) {
-      if (body.isSleeping()) continue;
+      if (!body.isDynamic() || body.isSleeping()) continue;
       const t = body.translation();
       const r = body.rotation();
       this.dummy.position.set(t.x, t.y, t.z);

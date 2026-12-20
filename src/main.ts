@@ -769,6 +769,7 @@ async function boot(): Promise<void> {
   }
 
   function resetAll(): void {
+    hoverChunkIdx = null;
     mural.reset();
     groundSpray.clear();
     vfx.clear();

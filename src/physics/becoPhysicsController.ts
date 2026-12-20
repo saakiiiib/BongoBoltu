@@ -293,6 +293,19 @@ export class BecoPhysicsController {
       return;
     }
 
+    // Skip crawler, mixer, and 6-cylinder IK every frame while parked and completely settled
+    if (
+      !this.active &&
+      !this.attack.active &&
+      Math.abs(this.forwardSpeed) < 0.01 &&
+      Math.abs(this.turnRate) < 0.01 &&
+      Math.abs(this.chassisPitchRock) < 1e-4 &&
+      this.hitStopTimer <= 0
+    ) {
+      this._updateShake(safeDt);
+      return;
+    }
+
     // Keep 45% drive/steer authority during attacks instead of freezing tracks
     const atkScale = this.attack.active ? 0.45 : 1.0;
     const throttle = THREE.MathUtils.clamp(input.throttle ?? 0, -1, 1) * atkScale;
