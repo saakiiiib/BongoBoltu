@@ -17,6 +17,13 @@ npm run build   # typecheck + production build to dist/
 ```
 Click = hammer swing, R = reset.
 
+## Controls & Spawn Flow
+- Player spawns **empty-handed (`Hands`)** at IU Main Gate with keys `1/2/4` locked until collected from the **tool table** near the mural (marked by a pulsing vertical beacon until first pickup).
+- `WASD` Move · `Shift` Sprint · `Space` Jump · Mouse Look (or touch drag)
+- `E` Take focused tool at table / Enter or exit excavator / Cycle spray color
+- `1` Sledgehammer (two-handed `HammerIdle`/`HammerWalk`/`HammerRun` on `Weapon_Socket`) · `2` Spray Can · `3` Hands · `4` Concrete Breaker
+- `Click` Action (hold for spray/drill) · `F` Grab/drop rubble · `C` Spray color · `Q` Spray cap · `R` Reset mural · `M` Mute
+
 ## Assets
 - `docs/refs/` — Drive reference photos (11 mural, 21 gate, Maps/Street View
   extras), resized to max 1600 px for git. Full-resolution pack (159 MB zip,
