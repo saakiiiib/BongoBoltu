@@ -108,7 +108,7 @@ function tuneGlbMeshes(
  * Extract rotated Rapier box colliders + optional XZ walkability polygons directly from
  * a GLB's local `COL_*` mesh nodes before placing the wrapper at world yaw.
  */
-function extractLocalColliders(
+export function extractLocalColliders(
   modelScene: THREE.Object3D,
   worldPos: { x: number; y: number; z: number },
   worldYaw: number,

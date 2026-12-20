@@ -39,3 +39,16 @@ export const PHYSICS = {
 // while raising Bucket_Tip_Socket to ~9.63 m from the Step 2/3 stop.
 export const EXCAV_PITCH_MIN = -0.4;
 export const EXCAV_PITCH_MAX = 1.0;
+
+// Tool table positioned east of Diana Chattar along the gate -> mural walkway.
+// Table-local +Z faces (faceX, faceZ) toward the approaching player.
+export const TOOL_TABLE = {
+  x: 271.5,
+  z: -66.8,
+  faceX: 284,
+  faceZ: -62,
+  w: 2.0,
+  d: 0.9,
+  h: 0.86,
+  interactRadius: 2.4,
+} as const;
