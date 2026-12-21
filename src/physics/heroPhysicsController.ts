@@ -181,8 +181,8 @@ export class HeroPhysicsController {
     this.capsuleHeight = num('capsule_height_m', 1.74);
     this.capsuleHalfHeight = (this.capsuleHeight - 2 * this.capsuleRadius) * 0.5;
     this.eyeHeight = num('eye_height_m', 1.62);
-    this.walkSpeed = num('walk_speed_mps', 2.15);
-    this.runSpeed = num('run_speed_mps', 5.4);
+    this.walkSpeed = num('walk_speed_mps', 1.5);
+    this.runSpeed = num('run_speed_mps', 3.8);
     this.walkAnimRefSpeed = Math.max(0.05, num('walk_anim_ref_speed_mps', 0.9554));
     this.runAnimRefSpeed = Math.max(0.05, num('run_anim_ref_speed_mps', 2.3669));
     this.swing.headOffsetM = num('hammer_head_offset_m', 0.78);
