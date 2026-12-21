@@ -2,6 +2,7 @@
  * heroPhysicsController.js — Heavy Grounded Locomotion & Pro 2-Bone IK Hammer Impact Engine
  * Standalone JS mirror of `src/physics/heroPhysicsController.ts`.
  * Pairs directly with `public/assets/models/student-hero.glb` (26 bones + Weapon_Socket).
+ * Retuned gait clips use MIT-licensed motion concepts/reference from na-bey/gait-motion (see docs/THIRD_PARTY.md).
  */
 
 import * as THREE from 'three';
@@ -78,8 +79,10 @@ export class HeroPhysicsController {
     this.capsuleHeight = num('capsule_height_m', 1.74);
     this.capsuleHalfHeight = (this.capsuleHeight - 2 * this.capsuleRadius) * 0.5;
     this.eyeHeight = num('eye_height_m', 1.62);
-    this.walkSpeed = num('walk_speed_mps', 3.4);
-    this.runSpeed = num('run_speed_mps', 6.8);
+    this.walkSpeed = num('walk_speed_mps', 2.15);
+    this.runSpeed = num('run_speed_mps', 5.4);
+    this.walkAnimRefSpeed = Math.max(0.05, num('walk_anim_ref_speed_mps', 0.9554));
+    this.runAnimRefSpeed = Math.max(0.05, num('run_anim_ref_speed_mps', 2.3669));
     this.facingYaw = startYaw;
 
     // Build Rapier Kinematic Position-Based Body + KinematicCharacterController
@@ -142,6 +145,7 @@ export class HeroPhysicsController {
     };
 
     this._prevStepPhase = 0;
+    this._prevStepClip = null;
     this._isDrilling = false;
 
     this.weaponHolders = { hammer: null, breaker: null };
@@ -400,24 +404,32 @@ export class HeroPhysicsController {
     this._updateCameraShake(safeDt);
   }
 
+  _getFootstepPhases(key, fallback) {
+    const raw = this.meta[key];
+    if (Array.isArray(raw) && raw.length > 0 && raw.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+      return raw;
+    }
+    return fallback;
+  }
+
   _updateLocomotionAnim(horizSpeed, isSprinting, isDrilling = false) {
     if (horizSpeed > 3.2 || (isSprinting && horizSpeed > 1.8)) {
       const runAnim = this.equippedTool === 'hammer' && this.hasHammerRun ? 'HammerRun' : 'Run';
       this.playAnim(runAnim, 0.14);
       const act = this.actions[runAnim];
       if (act) {
-        act.setEffectiveTimeScale(THREE.MathUtils.clamp(horizSpeed / this.runSpeed, 0.75, 1.3));
-        const phases = this.meta.run_footstep_t ?? [0.18, 0.68];
-        this._checkFootsteps(act, phases, horizSpeed, true);
+        act.setEffectiveTimeScale(THREE.MathUtils.clamp(horizSpeed / this.runAnimRefSpeed, 0, 2.45));
+        const phases = this._getFootstepPhases('run_footstep_t', [0.08, 0.58]);
+        this._checkFootsteps(act, runAnim, phases, horizSpeed, true);
       }
     } else if (horizSpeed > 0.25) {
       const walkAnim = this.equippedTool === 'hammer' && this.hasHammerWalk ? 'HammerWalk' : 'Walk';
       this.playAnim(walkAnim, 0.16);
       const act = this.actions[walkAnim];
       if (act) {
-        act.setEffectiveTimeScale(THREE.MathUtils.clamp(horizSpeed / this.walkSpeed, 0.55, 1.35));
-        const phases = this.meta.walk_footstep_t ?? [0.22, 0.72];
-        this._checkFootsteps(act, phases, horizSpeed, false);
+        act.setEffectiveTimeScale(THREE.MathUtils.clamp(horizSpeed / this.walkAnimRefSpeed, 0, 2.45));
+        const phases = this._getFootstepPhases('walk_footstep_t', [0.08, 0.58]);
+        this._checkFootsteps(act, walkAnim, phases, horizSpeed, false);
       }
     } else if (this.equippedTool === 'spray' && this.actions.SprayPaint) {
       this.playAnim('SprayPaint', 0.18);
@@ -438,16 +450,24 @@ export class HeroPhysicsController {
     }
   }
 
-  _checkFootsteps(action, stepPhases, speed, isRunning) {
+  _checkFootsteps(action, clipName, stepPhases, speed, isRunning) {
     if (!this.onFootstep) return;
     const dur = action.getClip().duration || 1;
-    const phase = (action.time % dur) / dur;
+    const phase = (((action.time % dur) + dur) % dur) / dur;
+    if (this._prevStepClip !== clipName) {
+      this._prevStepClip = clipName;
+      this._prevStepPhase = phase;
+      return;
+    }
+    if (phase === this._prevStepPhase) return;
+    const wrapped = phase < this._prevStepPhase;
     for (const sp of stepPhases) {
-      const crossed =
-        (this._prevStepPhase < sp && phase >= sp) ||
-        (this._prevStepPhase > phase && (phase >= sp || this._prevStepPhase < sp));
+      const crossed = wrapped
+        ? phase >= sp || this._prevStepPhase < sp
+        : this._prevStepPhase < sp && phase >= sp;
       if (crossed) {
         this.onFootstep({ position: this.root.position.clone(), speed, isRunning });
+        break;
       }
     }
     this._prevStepPhase = phase;
