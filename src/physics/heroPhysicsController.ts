@@ -181,10 +181,12 @@ export class HeroPhysicsController {
     this.capsuleHeight = num('capsule_height_m', 1.74);
     this.capsuleHalfHeight = (this.capsuleHeight - 2 * this.capsuleRadius) * 0.5;
     this.eyeHeight = num('eye_height_m', 1.62);
-    this.walkSpeed = num('walk_speed_mps', 1.5);
-    this.runSpeed = num('run_speed_mps', 3.8);
-    this.walkAnimRefSpeed = Math.max(0.05, num('walk_anim_ref_speed_mps', 0.9554));
-    this.runAnimRefSpeed = Math.max(0.05, num('run_anim_ref_speed_mps', 2.3669));
+    // Keep softened locomotion speeds (~0.85x of new GLB ref speeds 1.7644 / 4.4972 m/s)
+    // for natural cadence; overrides GLB extras (2.15 / 5.4 m/s).
+    this.walkSpeed = 1.5;
+    this.runSpeed = 3.8;
+    this.walkAnimRefSpeed = Math.max(0.05, num('walk_anim_ref_speed_mps', 1.7644));
+    this.runAnimRefSpeed = Math.max(0.05, num('run_anim_ref_speed_mps', 4.4972));
     this.swing.headOffsetM = num('hammer_head_offset_m', 0.78);
     this.facingYaw = opts.startYaw ?? 0;
 
@@ -437,7 +439,9 @@ export class HeroPhysicsController {
     const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
     this.root.position.set(nextX, nextY - this.capsuleHeight * 0.5, nextZ);
 
-    const targetLeanPitch = isSprinting ? 0.09 : horizSpeed > 0.5 ? 0.03 : 0.0;
+    // Forward lean is baked into Walk/Run/HammerWalk/HammerRun clips in student-hero.glb;
+    // keep root pitch at 0 to prevent double-lean / sneaker-toe ground clipping.
+    const targetLeanPitch = 0.0;
     this.leanPitch = THREE.MathUtils.lerp(this.leanPitch, targetLeanPitch, 8 * safeDt);
     this.root.rotation.set(this.leanPitch, this.facingYaw, this.leanRoll, 'YXZ');
 
@@ -451,10 +455,8 @@ export class HeroPhysicsController {
     this.mixer.update(safeDt);
     this._updateToolCarry(safeDt, horizSpeed);
 
-    if (this.swing.active && this.bones.spine && this.bones.chest) {
-      this.bones.spine.rotation.x += this.swing.aimPitch * 0.45;
-      this.bones.chest.rotation.x += this.swing.aimPitch * 0.55;
-    }
+    // Do NOT apply procedural spine/chest aimPitch during HammerSwing/HammerHeavySmash:
+    // Weapon_Socket is parented to Root, so twisting spine/chest detaches hands from the shaft.
 
     this._updateCameraShake(safeDt);
   }
@@ -468,21 +470,21 @@ export class HeroPhysicsController {
   }
 
   private _updateLocomotionAnim(horizSpeed: number, isSprinting: boolean, isDrilling = false): void {
-    if (horizSpeed > 3.2 || (isSprinting && horizSpeed > 1.8)) {
+    if (horizSpeed > 3.0 || (isSprinting && horizSpeed > 1.8)) {
       const runAnim = this.equippedTool === 'hammer' && this.hasHammerRun ? 'HammerRun' : 'Run';
-      this.playAnim(runAnim, 0.14);
+      this.playAnim(runAnim, 0.18);
       const act = this.actions[runAnim];
       if (act) {
-        act.setEffectiveTimeScale(THREE.MathUtils.clamp(horizSpeed / this.runAnimRefSpeed, 0, 2.45));
+        act.setEffectiveTimeScale(THREE.MathUtils.clamp(horizSpeed / this.runAnimRefSpeed, 0.75, 1.35));
         const phases = this._getFootstepPhases('run_footstep_t', [0.08, 0.58]);
         this._checkFootsteps(act, runAnim, phases, horizSpeed, true);
       }
     } else if (horizSpeed > 0.25) {
       const walkAnim = this.equippedTool === 'hammer' && this.hasHammerWalk ? 'HammerWalk' : 'Walk';
-      this.playAnim(walkAnim, 0.16);
+      this.playAnim(walkAnim, 0.18);
       const act = this.actions[walkAnim];
       if (act) {
-        act.setEffectiveTimeScale(THREE.MathUtils.clamp(horizSpeed / this.walkAnimRefSpeed, 0, 2.45));
+        act.setEffectiveTimeScale(THREE.MathUtils.clamp(horizSpeed / this.walkAnimRefSpeed, 0.70, 1.35));
         const phases = this._getFootstepPhases('walk_footstep_t', [0.08, 0.58]);
         this._checkFootsteps(act, walkAnim, phases, horizSpeed, false);
       }
@@ -501,7 +503,7 @@ export class HeroPhysicsController {
         act.paused = true;
       }
     } else {
-      this.playAnim(this.equippedTool === 'hammer' ? 'HammerIdle' : 'Idle', 0.2);
+      this.playAnim(this.equippedTool === 'hammer' ? 'HammerIdle' : 'Idle', 0.22);
     }
   }
 
