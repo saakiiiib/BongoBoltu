@@ -39,6 +39,12 @@ export const HERO_GROUPS = packCollisionGroups(
     COLLISION_GROUP_EXCAVATOR |
     COLLISION_GROUP_HERO
 );
+// Intact mural portrait wall cells: WORLD membership so hero/excavator collide automatically,
+// while excluding DEBRIS (detaching shards never explode against their own cell) and WORLD.
+export const MURAL_WALL_GROUPS = packCollisionGroups(
+  COLLISION_GROUP_WORLD,
+  COLLISION_GROUP_HERO | COLLISION_GROUP_EXCAVATOR
+);
 
 export type ChunkBodyKind = 'block' | 'shard' | 'compound' | 'subchunk';
 
@@ -107,6 +113,8 @@ export class RapierPhysicsWorld {
   private readonly settledQueue: number[] = [];
   private readonly proceduralMonumentBodies: RAPIER.RigidBody[] = [];
   private readonly proceduralGateBodies: RAPIER.RigidBody[] = [];
+  private muralWallBody: RAPIER.RigidBody | null = null;
+  private muralWallColliders: RAPIER.Collider[] = [];
   private heldBlockIdx: number | null = null;
   private maxActiveDynamicChunks: number = PHYSICS.maxActiveDynamicChunks;
   private persistentFrozenRubble = false;
@@ -303,6 +311,67 @@ export class RapierPhysicsWorld {
 
   private yawToQuat(yaw: number): { x: number; y: number; z: number; w: number } {
     return { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) };
+  }
+
+  /**
+   * Create (or rebuild) one fixed Rapier body with cols*rows child cuboid colliders
+   * matching the mural clusterCounts grid (row 0 = bottom, col 0 = -portraitW/2).
+   */
+  setMuralWallGrid(
+    origin: { x: number; y: number; z: number },
+    yaw: number,
+    cols: number,
+    rows: number,
+    portraitW: number,
+    portraitH: number,
+    halfDepth: number
+  ): void {
+    if (!this.world) return;
+    this.disposeMuralWallGrid();
+
+    const body = this.world.createRigidBody(
+      RAPIER.RigidBodyDesc.fixed()
+        .setTranslation(origin.x, origin.y, origin.z)
+        .setRotation(this.yawToQuat(yaw))
+    );
+    const cellW = portraitW / cols;
+    const cellH = portraitH / rows;
+    const total = cols * rows;
+    const colliders: RAPIER.Collider[] = new Array(total);
+
+    for (let ci = 0; ci < total; ci++) {
+      const col = ci % cols;
+      const row = Math.floor(ci / cols);
+      const lx = (col + 0.5) * cellW - portraitW * 0.5;
+      const ly = (row + 0.5) * cellH;
+      const desc = RAPIER.ColliderDesc.cuboid(cellW * 0.5, cellH * 0.5, halfDepth)
+        .setTranslation(lx, ly, 0)
+        .setCollisionGroups(MURAL_WALL_GROUPS)
+        .setFriction(0.6)
+        .setRestitution(0);
+      colliders[ci] = this.world.createCollider(desc, body);
+    }
+
+    this.muralWallBody = body;
+    this.muralWallColliders = colliders;
+  }
+
+  setMuralWallCellEnabled(ci: number, enabled: boolean): void {
+    this.muralWallColliders[ci]?.setEnabled(enabled);
+  }
+
+  resetMuralWallGrid(clusterCounts: ArrayLike<number>): void {
+    for (let ci = 0; ci < this.muralWallColliders.length; ci++) {
+      this.setMuralWallCellEnabled(ci, (clusterCounts[ci] ?? 0) > 0);
+    }
+  }
+
+  disposeMuralWallGrid(): void {
+    if (this.muralWallBody && this.world) {
+      this.world.removeRigidBody(this.muralWallBody);
+    }
+    this.muralWallBody = null;
+    this.muralWallColliders = [];
   }
 
   private isEligibleToFreeze(rec: DynamicChunkRecord): 'sleeping' | 'slow20' | null {

@@ -361,6 +361,7 @@ export class MuralDestructionGrid {
     }
 
     this.reset();
+    this.syncWallColliders();
     // Hide instance matrices immediately if the physics engine despawns an old settled chunk
     this.physics.setChunkDespawnListener((blockIdx) => this.hideChunkInstance(blockIdx));
   }
@@ -441,12 +442,26 @@ export class MuralDestructionGrid {
     }
   }
 
+  private syncWallColliders(): void {
+    this.physics.setMuralWallGrid(
+      { x: MURAL.frontX, y: this.portraitBaseY, z: MURAL.frontZ },
+      MURAL.yaw,
+      this.clusterCols,
+      this.clusterRows,
+      MURAL.portraitW,
+      MURAL.portraitH,
+      Math.max(this.blkD * 0.5 + 0.08, 0.24)
+    );
+    this.physics.resetMuralWallGrid(this.clusterCounts);
+  }
+
   /** Re-anchor portrait vertical base (e.g. y = 2.50 m when mural-structure.glb replaces procedural plinth) */
   setPortraitBaseY(baseY: number): void {
     if (Math.abs(this.portraitBaseY - baseY) < 1e-4) return;
     this.portraitBaseY = baseY;
     this.hitPlane.position.y = baseY + MURAL.portraitH / 2;
     this.reset();
+    this.syncWallColliders();
   }
 
   isIntactAtUV(uv: THREE.Vector2): boolean {
@@ -514,6 +529,7 @@ export class MuralDestructionGrid {
     const blkPerClusterRow = this.rows / this.clusterRows;
     this.clusterCounts.fill(blkPerClusterCol * blkPerClusterRow);
     this.positionClusterProxies();
+    this.physics.resetMuralWallGrid(this.clusterCounts);
     this.hitTargetsDirty = true;
   }
 
@@ -657,7 +673,10 @@ export class MuralDestructionGrid {
     const ci = cr * this.clusterCols + cc;
     if (this.clusterCounts[ci] > 0) {
       this.clusterCounts[ci]--;
-      if (this.clusterCounts[ci] === 0) this.hitTargetsDirty = true;
+      if (this.clusterCounts[ci] === 0) {
+        this.hitTargetsDirty = true;
+        this.physics.setMuralWallCellEnabled(ci, false);
+      }
     }
     const t = this.restTransforms[idx];
     const m = PHYSICS.chunkMass;

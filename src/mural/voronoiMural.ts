@@ -810,6 +810,7 @@ export class VoronoiMuralSystem implements MuralSystem {
 
     this.syncRootTransform();
     this.reset();
+    this.syncWallColliders();
   }
 
   loadSubChunkProtos(subChunksGltf: GLTF): void {
@@ -885,10 +886,24 @@ export class VoronoiMuralSystem implements MuralSystem {
     }
   }
 
+  private syncWallColliders(): void {
+    this.physics.setMuralWallGrid(
+      { x: MURAL.frontX, y: this.portraitBaseY, z: MURAL.frontZ },
+      MURAL.yaw,
+      this.clusterCols,
+      this.clusterRows,
+      this.activeWallWidth,
+      this.activeWallHeight,
+      0.24
+    );
+    this.physics.resetMuralWallGrid(this.clusterCounts);
+  }
+
   setPortraitBaseY(baseY: number): void {
     if (Math.abs(this.portraitBaseY - baseY) < 1e-4) return;
     this.portraitBaseY = baseY;
     this.syncRootTransform();
+    this.syncWallColliders();
   }
 
   setImpactListener(cb: (res: ShatterResult, impact: DemolitionImpact) => void): void {
@@ -939,6 +954,7 @@ export class VoronoiMuralSystem implements MuralSystem {
     for (let ci = 0; ci < this.clusterShardIds.length; ci++) {
       this.clusterCounts[ci] = this.clusterShardIds[ci].length;
     }
+    this.physics.resetMuralWallGrid(this.clusterCounts);
     this.hitTargetsDirty = true;
   }
 
@@ -967,7 +983,10 @@ export class VoronoiMuralSystem implements MuralSystem {
     const ci = cr * this.clusterCols + cc;
     if (this.clusterCounts[ci] > 0) {
       this.clusterCounts[ci]--;
-      if (this.clusterCounts[ci] === 0) this.hitTargetsDirty = true;
+      if (this.clusterCounts[ci] === 0) {
+        this.hitTargetsDirty = true;
+        this.physics.setMuralWallCellEnabled(ci, false);
+      }
     }
   }
 
