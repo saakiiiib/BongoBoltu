@@ -104,7 +104,7 @@ export class HeroPhysicsController {
     heavy: false,
     hitConsumed: false,
     elapsed: 0,
-    duration: 1.0,
+    duration: 1.2,
     prevHeadPos: new THREE.Vector3(),
     hasPrevHead: false,
     aimPitch: 0,
@@ -330,7 +330,7 @@ export class HeroPhysicsController {
     this.swing.heavy = heavy;
     this.swing.hitConsumed = false;
     this.swing.elapsed = 0;
-    this.swing.duration = act.getClip().duration;
+    this.swing.duration = act.getClip().duration || (heavy ? 1.5 : 1.2);
     this.swing.hasPrevHead = false;
     this.swing.aimPitch = THREE.MathUtils.clamp(aimPitch, -0.45, 0.45);
 
@@ -542,11 +542,11 @@ export class HeroPhysicsController {
     const num = (k: string, d: number) => (typeof this.meta[k] === 'number' ? (this.meta[k] as number) : d);
 
     const activeStart = this.swing.heavy
-      ? num('hammer_heavy_active_start_t', 0.36)
-      : num('hammer_swing_active_start_t', 0.38);
+      ? num('hammer_heavy_active_start_t', 0.47)
+      : num('hammer_swing_active_start_t', 0.47);
     const activeEnd = this.swing.heavy
-      ? num('hammer_heavy_active_end_t', 0.68)
-      : num('hammer_swing_active_end_t', 0.68);
+      ? num('hammer_heavy_active_end_t', 0.62)
+      : num('hammer_swing_active_end_t', 0.64);
 
     const ws = this.sockets.weapon ?? this.sockets.handR;
     if (ws && t >= activeStart && t <= activeEnd && !this.swing.hitConsumed) {
@@ -609,8 +609,8 @@ export class HeroPhysicsController {
 
     const num = (k: string, d: number) => (typeof this.meta[k] === 'number' ? (this.meta[k] as number) : d);
     const hitStopMs = this.swing.heavy
-      ? num('hammer_heavy_hitstop_ms', 90)
-      : num('hammer_swing_hitstop_ms', 65);
+      ? num('hammer_heavy_hitstop_ms', 120)
+      : num('hammer_swing_hitstop_ms', 85);
     this.hitStopTimer = hitStopMs / 1000.0;
 
     this.shakeIntensity = Math.min(1.0, this.shakeIntensity + (this.swing.heavy ? 0.6 : 0.38));
